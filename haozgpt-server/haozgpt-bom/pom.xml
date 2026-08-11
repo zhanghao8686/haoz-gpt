@@ -1,0 +1,100 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <groupId>com.haozgpt</groupId>
+    <artifactId>haozgpt-bom</artifactId>
+    <version>0.1.0-SNAPSHOT</version>
+    <packaging>pom</packaging>
+
+    <name>HaozGPT BOM</name>
+
+    <properties>
+        <spring-boot.version>4.1.0</spring-boot.version>
+        <springdoc.version>3.1.0</springdoc.version>
+        <knife4j.version>4.6.0</knife4j.version>
+        <sa-token.version>1.45.0</sa-token.version>
+        <haozgpt.version>${project.version}</haozgpt.version>
+    </properties>
+
+    <dependencyManagement>
+        <dependencies>
+            <dependency>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-dependencies</artifactId>
+                <version>${spring-boot.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+
+            <dependency>
+                <groupId>org.springdoc</groupId>
+                <artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
+                <version>${springdoc.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.github.xingfudeshi</groupId>
+                <artifactId>knife4j-openapi3-jakarta-spring-boot-starter</artifactId>
+                <version>${knife4j.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>cn.dev33</groupId>
+                <artifactId>sa-token-spring-boot4-starter</artifactId>
+                <version>${sa-token.version}</version>
+            </dependency>
+
+            <dependency>
+                <groupId>com.haozgpt</groupId>
+                <artifactId>haozgpt-component-web</artifactId>
+                <version>${haozgpt.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.haozgpt</groupId>
+                <artifactId>haozgpt-component-security</artifactId>
+                <version>${haozgpt.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.haozgpt</groupId>
+                <artifactId>haozgpt-component-mybatis</artifactId>
+                <version>${haozgpt.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.haozgpt</groupId>
+                <artifactId>haozgpt-component-ai</artifactId>
+                <version>${haozgpt.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.haozgpt</groupId>
+                <artifactId>haozgpt-component-vector</artifactId>
+                <version>${haozgpt.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.haozgpt</groupId>
+                <artifactId>haozgpt-component-storage</artifactId>
+                <version>${haozgpt.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.haozgpt</groupId>
+                <artifactId>haozgpt-component-biz-operate-log</artifactId>
+                <version>${haozgpt.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.haozgpt</groupId>
+                <artifactId>haozgpt-module-system</artifactId>
+                <version>${haozgpt.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.haozgpt</groupId>
+                <artifactId>haozgpt-module-knowledge</artifactId>
+                <version>${haozgpt.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.haozgpt</groupId>
+                <artifactId>haozgpt-module-agent</artifactId>
+                <version>${haozgpt.version}</version>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
+</project>

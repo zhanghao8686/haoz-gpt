@@ -1,0 +1,34 @@
+spring:
+  application:
+    name: haozgpt
+
+server:
+  shutdown: graceful
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      probes:
+        enabled: true
+
+springdoc:
+  api-docs:
+    enabled: true
+  swagger-ui:
+    enabled: true
+    path: /swagger-ui.html
+
+knife4j:
+  enable: true
+
+sa-token:
+  token-name: HAOZGPT_SESSION
+  timeout: 28800
+  active-timeout: 1800
+  is-concurrent: false
+  is-share: false
+  token-style: uuid

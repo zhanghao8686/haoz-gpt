@@ -1,0 +1,84 @@
+:root {
+  font-family:
+    Inter, "SF Pro Text", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  color: #1e2928;
+  background: #f3f6f5;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+
+  --color-ink: #1e2928;
+  --color-muted: #75827f;
+  --color-subtle: #96a19f;
+  --color-line: #dce3e1;
+  --color-line-soft: #e8edeb;
+  --color-panel: #fbfcfc;
+  --color-canvas: #f3f6f5;
+  --color-rail: #162b29;
+  --color-rail-hover: #213b38;
+  --color-accent: #0d8b7d;
+  --color-accent-strong: #096b61;
+  --color-accent-soft: #e7f5f2;
+  --color-warning: #b87a22;
+  --color-danger: #c54f45;
+  --shadow-panel: 0 5px 16px rgba(36, 58, 54, 0.07);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  width: 100%;
+  min-width: 320px;
+  height: 100%;
+  min-height: 100%;
+  margin: 0;
+}
+
+body {
+  overflow: hidden;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  letter-spacing: 0;
+}
+
+button {
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: not-allowed;
+}
+
+button,
+input,
+select,
+textarea {
+  outline: none;
+}
+
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid rgba(13, 139, 125, 0.45);
+  outline-offset: 2px;
+}
+
+svg {
+  display: block;
+}
+
+::selection {
+  color: #ffffff;
+  background: var(--color-accent);
+}
