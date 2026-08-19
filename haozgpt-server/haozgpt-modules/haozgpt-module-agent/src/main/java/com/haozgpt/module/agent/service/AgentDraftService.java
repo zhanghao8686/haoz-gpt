@@ -1,0 +1,590 @@
+package com.haozgpt.module.agent.service;
+
+import com.haozgpt.module.agent.repository.AgentRepository;
+import com.haozgpt.module.agent.repository.AgentRepository.AgentRecord;
+import com.haozgpt.module.agent.repository.AgentRepository.WorkflowRecord;
+import com.haozgpt.module.agent.repository.ToolSkillRepository;
+import com.haozgpt.module.agent.workflow.WorkflowValidator;
+import com.haozgpt.module.knowledge.api.KnowledgeBaseAvailabilityApi;
+import com.haozgpt.module.system.api.ModelRuntimeConfiguration;
+import com.haozgpt.module.system.api.ModelRuntimeConfigurationService;
+import com.haozgpt.web.error.HaozGptProblemException;
+import java.time.OffsetDateTime;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
+@Service
+public class AgentDraftService {
+
+    private final AgentRepository repository;
+    private final ToolSkillRepository toolSkillRepository;
+    private final ToolSkillService toolSkillService;
+    private final KnowledgeBaseAvailabilityApi knowledgeBaseAvailabilityApi;
+    private final ModelRuntimeConfigurationService modelConfigurationService;
+    private final WorkflowValidator workflowValidator;
+    private final ObjectMapper objectMapper;
+
+    /**
+     * 创建 Agent 草稿服务。
+     *
+     * @param repository Agent 仓储
+     * @param toolSkillRepository 工具技能仓储
+     * @param toolSkillService 工具技能服务
+     * @param knowledgeBaseAvailabilityApi 知识库可用性接口
+     * @param modelConfigurationService 模型运行配置服务
+     * @param workflowValidator 工作流校验器
+     * @param objectMapper JSON 编解码器
+     */
+    public AgentDraftService(
+            AgentRepository repository,
+            ToolSkillRepository toolSkillRepository,
+            ToolSkillService toolSkillService,
+            KnowledgeBaseAvailabilityApi knowledgeBaseAvailabilityApi,
+            ModelRuntimeConfigurationService modelConfigurationService,
+            WorkflowValidator workflowValidator,
+            ObjectMapper objectMapper) {
+        this.repository = repository;
+        this.toolSkillRepository = toolSkillRepository;
+        this.toolSkillService = toolSkillService;
+        this.knowledgeBaseAvailabilityApi = knowledgeBaseAvailabilityApi;
+        this.modelConfigurationService = modelConfigurationService;
+        this.workflowValidator = workflowValidator;
+        this.objectMapper = objectMapper;
+    }
+
+    /**
+     * 查询全部 Agent 草稿。
+     *
+     * @return Agent 草稿列表
+     */
+    public List<AgentDraftView> list() {
+        return repository.findAllAgents().stream().map(this::toView).toList();
+    }
+
+    /**
+     * 查询一个 Agent 草稿及其最新工作流。
+     *
+     * @param agentId Agent 主键
+     * @return Agent 草稿
+     */
+    public AgentDraftView get(long agentId) {
+        return toView(requireAgent(agentId));
+    }
+
+    /**
+     * 创建最小 Agent 草稿。
+     *
+     * @param command Agent 配置
+     * @return 新 Agent 草稿
+     */
+    @Transactional
+    public AgentDraftView create(AgentDraftCommand command) {
+        ValidatedCommand validated = validateCommand(command);
+        AgentRecord record = new AgentRecord(
+                null,
+                validated.name(),
+                validated.description(),
+                "DRAFT",
+                validated.modelConfigId(),
+                validated.systemPrompt(),
+                0L,
+                null);
+        try {
+            long agentId = repository.createAgent(record);
+            repository.replaceKnowledgeBaseIds(agentId, validated.knowledgeBaseIds());
+            return toView(requireAgent(agentId));
+        } catch (DataIntegrityViolationException exception) {
+            throw conflict("Agent 名称或引用已存在");
+        }
+    }
+
+    /**
+     * 更新 Agent 草稿基础配置，不改写已有工作流版本。
+     *
+     * @param agentId Agent 主键
+     * @param command Agent 配置
+     * @return 更新后的 Agent 草稿
+     */
+    @Transactional
+    public AgentDraftView update(long agentId, AgentDraftCommand command) {
+        AgentRecord existing = requireAgent(agentId);
+        ValidatedCommand validated = validateCommand(command);
+        AgentRecord updated = new AgentRecord(
+                existing.id(),
+                validated.name(),
+                validated.description(),
+                existing.status(),
+                validated.modelConfigId(),
+                validated.systemPrompt(),
+                existing.draftVersion(),
+                existing.updatedAt());
+        try {
+            repository.updateAgent(updated);
+            repository.replaceKnowledgeBaseIds(agentId, validated.knowledgeBaseIds());
+            return toView(requireAgent(agentId));
+        } catch (DataIntegrityViolationException exception) {
+            throw conflict("Agent 名称或引用已存在");
+        }
+    }
+
+    /**
+     * 归档一个没有线上版本的 Agent。
+     *
+     * @param agentId Agent 主键
+     */
+    @Transactional
+    public void archive(long agentId) {
+        repository.lockAgent(agentId);
+        AgentRecord agent = requireAgent(agentId);
+        if (!"DRAFT".equals(agent.status())) {
+            throw new HaozGptProblemException(
+                    HttpStatus.NOT_FOUND,
+                    "agent-not-found",
+                    "Agent 不存在",
+                    "Agent 不存在或已经归档");
+        }
+        if (repository.hasCurrentPublication(agentId)) {
+            throw new HaozGptProblemException(
+                    HttpStatus.CONFLICT,
+                    "agent-publication-active",
+                    "Agent 仍在线",
+                    "请先下线当前发布版本，再归档 Agent");
+        }
+        if (!repository.archiveAgent(agentId)) {
+            throw new HaozGptProblemException(
+                    HttpStatus.NOT_FOUND,
+                    "agent-not-found",
+                    "Agent 不存在",
+                    "Agent 不存在或已经归档");
+        }
+    }
+
+    /**
+     * 校验并保存新的工作流 JSON 草稿版本。
+     *
+     * @param agentId Agent 主键
+     * @param workflow 工作流 JSON
+     * @return 新工作流版本
+     */
+    @Transactional
+    public WorkflowDraftView saveWorkflow(long agentId, JsonNode workflow) {
+        AgentRecord agent = requireAgent(agentId);
+        workflowValidator.validate(workflow);
+        validateWorkflowReferences(agent, workflow);
+        long version = repository.reserveNextWorkflowVersion(agentId);
+        int schemaVersion = workflow.path("schemaVersion").asInt();
+        repository.saveWorkflow(
+                agentId,
+                version,
+                schemaVersion,
+                writeJson(workflow));
+        return new WorkflowDraftView(version, schemaVersion, workflow.deepCopy());
+    }
+
+    /**
+     * 查询 Agent 最新工作流草稿。
+     *
+     * @param agentId Agent 主键
+     * @return 最新工作流草稿
+     */
+    public WorkflowDraftView getLatestWorkflow(long agentId) {
+        requireAgent(agentId);
+        return repository.findLatestWorkflow(agentId)
+                .map(this::toWorkflowView)
+                .orElseThrow(() -> new HaozGptProblemException(
+                        HttpStatus.NOT_FOUND,
+                        "workflow-draft-not-found",
+                        "工作流草稿不存在",
+                        "该 Agent 尚未保存工作流草稿"));
+    }
+
+    /**
+     * 读取并完整校验当前草稿，供调试和后续发布复用。
+     *
+     * @param agentId Agent 主键
+     * @return 可执行草稿快照
+     */
+    public AgentExecutionSnapshot prepareDraftRun(long agentId) {
+        AgentRecord agent = requireAgent(agentId);
+        WorkflowDraftView workflow = getLatestWorkflow(agentId);
+        workflowValidator.validate(workflow.workflow());
+        validateWorkflowReferences(agent, workflow.workflow());
+        ToolSkillService.SkillRuntimeCapabilities skillCapabilities =
+                toolSkillService.resolveBoundSkillCapabilities(agentId);
+        Set<Long> toolIds = new LinkedHashSet<>(
+                toolSkillRepository.findAgentToolIds(agentId));
+        toolIds.addAll(skillCapabilities.toolIds());
+        return new AgentExecutionSnapshot(
+                agent.id(),
+                agent.name(),
+                agent.description(),
+                agent.modelConfigId(),
+                agent.systemPrompt(),
+                workflow.version(),
+                workflow.schemaVersion(),
+                workflow.workflow(),
+                skillCapabilities.prompt(),
+                skillCapabilities.knowledgeBaseIds(),
+                toolIds);
+    }
+
+    /**
+     * 校验 Agent 输入、默认对话模型和知识库引用。
+     *
+     * @param command Agent 配置
+     * @return 规范化配置
+     */
+    private ValidatedCommand validateCommand(AgentDraftCommand command) {
+        if (command == null
+                || command.name() == null
+                || command.name().isBlank()
+                || command.name().length() > 100
+                || command.modelConfigId() <= 0
+                || command.systemPrompt() == null
+                || command.systemPrompt().isBlank()) {
+            throw invalid("Agent 名称、对话模型和系统提示词不能为空");
+        }
+        if (command.description() != null && command.description().length() > 500) {
+            throw invalid("Agent 说明不能超过 500 个字符");
+        }
+        requireChatModel(command.modelConfigId(), "Agent");
+        Set<Long> knowledgeBaseIds = normalizedKnowledgeBaseIds(command.knowledgeBaseIds());
+        requireActiveKnowledgeBases(knowledgeBaseIds);
+        return new ValidatedCommand(
+                command.name().trim(),
+                blankToNull(command.description()),
+                command.modelConfigId(),
+                command.systemPrompt().trim(),
+                knowledgeBaseIds);
+    }
+
+    /**
+     * 校验工作流引用的对话模型和知识库。
+     *
+     * @param agent Agent 草稿
+     * @param workflow 工作流 JSON
+     */
+    private void validateWorkflowReferences(AgentRecord agent, JsonNode workflow) {
+        requireChatModel(agent.modelConfigId(), "Agent");
+        Set<Long> workflowKnowledgeBaseIds = new LinkedHashSet<>();
+        Set<Long> workflowToolIds = new LinkedHashSet<>();
+        for (JsonNode node : workflow.path("nodes")) {
+            String nodeType = nodeType(node);
+            JsonNode config = nodeConfig(node);
+            if ("LLM".equals(nodeType) && config.has("modelConfigId")) {
+                long modelConfigId = config.path("modelConfigId").asLong();
+                requireChatModel(modelConfigId, "模型 " + modelConfigId);
+            }
+            if ("KNOWLEDGE".equals(nodeType)) {
+                for (JsonNode knowledgeBaseId : config.path("knowledgeBaseIds")) {
+                    workflowKnowledgeBaseIds.add(knowledgeBaseId.asLong());
+                }
+                if (config.has("rerankModelConfigId")) {
+                    long modelConfigId = config.path("rerankModelConfigId").asLong();
+                    requireModelCapability(
+                            modelConfigId,
+                            "RERANK",
+                            "模型 " + modelConfigId,
+                            "重排");
+                }
+            }
+            if ("HTTP_TOOL".equals(nodeType)) {
+                workflowToolIds.add(config.path("toolId").asLong());
+            }
+        }
+        Set<Long> allowedKnowledgeBaseIds = repository.findKnowledgeBaseIds(agent.id());
+        for (Long knowledgeBaseId : workflowKnowledgeBaseIds) {
+            if (!allowedKnowledgeBaseIds.contains(knowledgeBaseId)) {
+                throw referenceInvalid("知识库 " + knowledgeBaseId + " 未绑定到当前 Agent 草稿");
+            }
+        }
+        requireActiveKnowledgeBases(workflowKnowledgeBaseIds);
+        Set<Long> boundEnabledToolIds =
+                toolSkillRepository.findBoundEnabledToolIds(agent.id(), workflowToolIds);
+        Set<Long> skillToolIds = workflowToolIds.isEmpty()
+                ? Set.of()
+                : toolSkillService.resolveBoundSkillCapabilities(agent.id()).toolIds();
+        for (Long toolId : workflowToolIds) {
+            if (!boundEnabledToolIds.contains(toolId) && !skillToolIds.contains(toolId)) {
+                throw referenceInvalid(
+                        "工具 " + toolId + " 未绑定到当前 Agent 或不可用");
+            }
+        }
+    }
+
+    /**
+     * 校验模型存在、启用且具有对话能力。
+     *
+     * @param modelConfigId 模型主键
+     * @param referenceName 引用名称
+     */
+    private void requireChatModel(long modelConfigId, String referenceName) {
+        requireModelCapability(modelConfigId, "CHAT", referenceName, "对话");
+    }
+
+    /**
+     * 校验模型存在、启用且具备指定能力。
+     *
+     * @param modelConfigId 模型主键
+     * @param expectedCapability 期望的模型能力
+     * @param referenceName 引用名称
+     * @param capabilityName 面向用户的能力名称
+     */
+    private void requireModelCapability(
+            long modelConfigId,
+            String expectedCapability,
+            String referenceName,
+            String capabilityName) {
+        ModelRuntimeConfiguration model;
+        try {
+            model = modelConfigurationService.resolve(modelConfigId);
+        } catch (HaozGptProblemException exception) {
+            throw referenceInvalid(referenceName + " 引用的模型不存在或不可用");
+        }
+        if (model == null || !expectedCapability.equals(model.capability())) {
+            throw referenceInvalid(referenceName + " 只能引用可用的" + capabilityName + "模型");
+        }
+    }
+
+    /**
+     * 校验知识库均存在且未归档。
+     *
+     * @param knowledgeBaseIds 知识库主键
+     */
+    private void requireActiveKnowledgeBases(Set<Long> knowledgeBaseIds) {
+        Set<Long> activeIds =
+                knowledgeBaseAvailabilityApi.findAvailableKnowledgeBaseIds(knowledgeBaseIds);
+        for (Long knowledgeBaseId : knowledgeBaseIds) {
+            if (!activeIds.contains(knowledgeBaseId)) {
+                throw referenceInvalid("知识库 " + knowledgeBaseId + " 不存在或不可用");
+            }
+        }
+    }
+
+    /**
+     * 规范化知识库主键并拒绝空值、非正数和重复项。
+     *
+     * @param knowledgeBaseIds 输入知识库主键
+     * @return 规范化主键
+     */
+    private Set<Long> normalizedKnowledgeBaseIds(List<Long> knowledgeBaseIds) {
+        if (knowledgeBaseIds == null) {
+            return Set.of();
+        }
+        Set<Long> normalized = new LinkedHashSet<>();
+        for (Long knowledgeBaseId : knowledgeBaseIds) {
+            if (knowledgeBaseId == null
+                    || knowledgeBaseId <= 0
+                    || !normalized.add(knowledgeBaseId)) {
+                throw invalid("知识库主键必须为不重复的正数");
+            }
+        }
+        return Set.copyOf(normalized);
+    }
+
+    /**
+     * 查询必须存在的 Agent 草稿。
+     *
+     * @param agentId Agent 主键
+     * @return Agent 记录
+     */
+    private AgentRecord requireAgent(long agentId) {
+        return repository.findAgent(agentId)
+                .orElseThrow(() -> new HaozGptProblemException(
+                        HttpStatus.NOT_FOUND,
+                        "agent-not-found",
+                        "Agent 不存在",
+                        "Agent 不存在"));
+    }
+
+    /**
+     * 转换 Agent 管理视图。
+     *
+     * @param agent Agent 记录
+     * @return Agent 草稿视图
+     */
+    private AgentDraftView toView(AgentRecord agent) {
+        WorkflowDraftView workflow = repository.findLatestWorkflow(agent.id())
+                .map(this::toWorkflowView)
+                .orElse(null);
+        return new AgentDraftView(
+                agent.id(),
+                agent.name(),
+                agent.description(),
+                agent.status(),
+                agent.modelConfigId(),
+                agent.systemPrompt(),
+                agent.draftVersion(),
+                new ArrayList<>(repository.findKnowledgeBaseIds(agent.id())),
+                agent.updatedAt(),
+                workflow);
+    }
+
+    /**
+     * 转换工作流管理视图。
+     *
+     * @param workflow 工作流记录
+     * @return 工作流草稿视图
+     */
+    private WorkflowDraftView toWorkflowView(WorkflowRecord workflow) {
+        return new WorkflowDraftView(
+                workflow.version(),
+                workflow.schemaVersion(),
+                readJson(workflow.workflowJson()));
+    }
+
+    /**
+     * 读取节点类型并兼容当前 Vue Flow 数据结构。
+     *
+     * @param node 节点 JSON
+     * @return 标准节点类型
+     */
+    private String nodeType(JsonNode node) {
+        String type = node.path("type").asString("");
+        if ("workflow".equalsIgnoreCase(type)) {
+            type = node.path("data").path("kind").asString("");
+        }
+        return switch (type.toLowerCase()) {
+            case "llm" -> "LLM";
+            case "knowledge" -> "KNOWLEDGE";
+            default -> type.toUpperCase();
+        };
+    }
+
+    /**
+     * 读取节点配置并兼容当前 Vue Flow 数据结构。
+     *
+     * @param node 节点 JSON
+     * @return 节点配置
+     */
+    private JsonNode nodeConfig(JsonNode node) {
+        return node.has("config")
+                ? node.path("config")
+                : node.path("data").path("config");
+    }
+
+    /**
+     * 将工作流 JSON 序列化为数据库文本。
+     *
+     * @param workflow 工作流 JSON
+     * @return JSON 文本
+     */
+    private String writeJson(JsonNode workflow) {
+        try {
+            return objectMapper.writeValueAsString(workflow);
+        } catch (JacksonException exception) {
+            throw invalid("工作流 JSON 无法保存");
+        }
+    }
+
+    /**
+     * 将数据库文本解析为工作流 JSON。
+     *
+     * @param workflowJson JSON 文本
+     * @return 工作流 JSON
+     */
+    private JsonNode readJson(String workflowJson) {
+        try {
+            return objectMapper.readTree(workflowJson);
+        } catch (JacksonException exception) {
+            throw new IllegalStateException("数据库中的工作流 JSON 无效", exception);
+        }
+    }
+
+    /**
+     * 将空白说明转换为空值。
+     *
+     * @param value 输入文本
+     * @return 非空文本或空值
+     */
+    private String blankToNull(String value) {
+        return value == null || value.isBlank() ? null : value.trim();
+    }
+
+    /**
+     * 创建 Agent 输入错误。
+     *
+     * @param detail 错误说明
+     * @return 输入错误
+     */
+    private HaozGptProblemException invalid(String detail) {
+        return new HaozGptProblemException(
+                HttpStatus.BAD_REQUEST,
+                "validation-failed",
+                "Agent 配置校验失败",
+                detail);
+    }
+
+    /**
+     * 创建 Agent 引用错误。
+     *
+     * @param detail 错误说明
+     * @return 引用错误
+     */
+    private HaozGptProblemException referenceInvalid(String detail) {
+        return new HaozGptProblemException(
+                HttpStatus.UNPROCESSABLE_CONTENT,
+                "agent-reference-invalid",
+                "Agent 引用无效",
+                detail);
+    }
+
+    /**
+     * 创建 Agent 配置冲突错误。
+     *
+     * @param detail 错误说明
+     * @return 冲突错误
+     */
+    private HaozGptProblemException conflict(String detail) {
+        return new HaozGptProblemException(
+                HttpStatus.CONFLICT,
+                "agent-conflict",
+                "Agent 配置冲突",
+                detail);
+    }
+
+    private record ValidatedCommand(
+            String name,
+            String description,
+            long modelConfigId,
+            String systemPrompt,
+            Set<Long> knowledgeBaseIds) {
+    }
+
+    public record AgentDraftCommand(
+            String name,
+            String description,
+            long modelConfigId,
+            String systemPrompt,
+            List<Long> knowledgeBaseIds) {
+    }
+
+    public record AgentDraftView(
+            long id,
+            String name,
+            String description,
+            String status,
+            long modelConfigId,
+            String systemPrompt,
+            long draftVersion,
+            List<Long> knowledgeBaseIds,
+            OffsetDateTime updatedAt,
+            WorkflowDraftView workflow) {
+    }
+
+    public record WorkflowDraftView(
+            long version,
+            int schemaVersion,
+            JsonNode workflow) {
+    }
+
+}

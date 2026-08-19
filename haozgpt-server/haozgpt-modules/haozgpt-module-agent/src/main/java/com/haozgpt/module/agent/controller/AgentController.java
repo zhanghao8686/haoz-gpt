@@ -1,0 +1,162 @@
+package com.haozgpt.module.agent.controller;
+
+import com.haozgpt.module.agent.service.AgentDraftService;
+import com.haozgpt.module.agent.service.AgentDraftService.AgentDraftCommand;
+import com.haozgpt.module.agent.service.AgentDraftService.AgentDraftView;
+import com.haozgpt.module.agent.service.AgentDraftService.WorkflowDraftView;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.media.Schema;
+import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.Size;
+import java.util.List;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.ResponseStatus;
+import org.springframework.web.bind.annotation.RestController;
+import tools.jackson.databind.JsonNode;
+
+@Tag(name = "Agent 草稿")
+@RestController
+@RequestMapping("/api/admin/v1/agents")
+public class AgentController {
+
+    private final AgentDraftService agentDraftService;
+
+    /**
+     * 创建 Agent 管理接口。
+     *
+     * @param agentDraftService Agent 草稿服务
+     */
+    public AgentController(AgentDraftService agentDraftService) {
+        this.agentDraftService = agentDraftService;
+    }
+
+    /**
+     * 查询全部 Agent 草稿。
+     *
+     * @return Agent 草稿列表
+     */
+    @Operation(summary = "查询 Agent 草稿")
+    @GetMapping
+    public List<AgentDraftView> listAgents() {
+        return agentDraftService.list();
+    }
+
+    /**
+     * 查询一个 Agent 草稿和最新工作流。
+     *
+     * @param agentId Agent 主键
+     * @return Agent 草稿
+     */
+    @Operation(summary = "查询 Agent 草稿详情")
+    @GetMapping("/{agentId}")
+    public AgentDraftView getAgent(@PathVariable("agentId") long agentId) {
+        return agentDraftService.get(agentId);
+    }
+
+    /**
+     * 创建最小 Agent 草稿。
+     *
+     * @param request Agent 配置
+     * @return 新 Agent 草稿
+     */
+    @Operation(summary = "创建 Agent 草稿")
+    @PostMapping
+    @ResponseStatus(HttpStatus.CREATED)
+    public AgentDraftView createAgent(@Valid @RequestBody AgentDraftRequest request) {
+        return agentDraftService.create(request.toCommand());
+    }
+
+    /**
+     * 更新 Agent 草稿基础配置。
+     *
+     * @param agentId Agent 主键
+     * @param request Agent 配置
+     * @return 更新后的 Agent 草稿
+     */
+    @Operation(summary = "更新 Agent 草稿")
+    @PutMapping("/{agentId}")
+    public AgentDraftView updateAgent(
+            @PathVariable("agentId") long agentId,
+            @Valid @RequestBody AgentDraftRequest request) {
+        return agentDraftService.update(agentId, request.toCommand());
+    }
+
+    /**
+     * 归档一个已经下线的 Agent。
+     *
+     * @param agentId Agent 主键
+     */
+    @Operation(summary = "归档 Agent")
+    @DeleteMapping("/{agentId}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void archiveAgent(@PathVariable("agentId") long agentId) {
+        agentDraftService.archive(agentId);
+    }
+
+    /**
+     * 查询 Agent 最新工作流草稿。
+     *
+     * @param agentId Agent 主键
+     * @return 最新工作流草稿
+     */
+    @Operation(summary = "查询最新工作流草稿")
+    @GetMapping("/{agentId}/workflow-draft")
+    public WorkflowDraftView getLatestWorkflow(
+            @PathVariable("agentId") long agentId) {
+        return agentDraftService.getLatestWorkflow(agentId);
+    }
+
+    /**
+     * 校验并保存新的工作流草稿版本。
+     *
+     * @param agentId Agent 主键
+     * @param request 工作流 JSON
+     * @return 新工作流草稿版本
+     */
+    @Operation(summary = "保存工作流草稿")
+    @PostMapping("/{agentId}/workflow-drafts")
+    @ResponseStatus(HttpStatus.CREATED)
+    public WorkflowDraftView saveWorkflow(
+            @PathVariable("agentId") long agentId,
+            @Valid @RequestBody WorkflowDraftRequest request) {
+        return agentDraftService.saveWorkflow(agentId, request.workflow());
+    }
+
+    @Schema(name = "AgentDraftRequest")
+    public record AgentDraftRequest(
+            @NotBlank @Size(max = 100) String name,
+            @Size(max = 500) String description,
+            @Positive long modelConfigId,
+            @NotBlank String systemPrompt,
+            @NotNull List<@Positive Long> knowledgeBaseIds) {
+
+        /**
+         * 转换为 Agent 草稿命令。
+         *
+         * @return Agent 草稿命令
+         */
+        public AgentDraftCommand toCommand() {
+            return new AgentDraftCommand(
+                    name,
+                    description,
+                    modelConfigId,
+                    systemPrompt,
+                    knowledgeBaseIds);
+        }
+    }
+
+    @Schema(name = "WorkflowDraftRequest")
+    public record WorkflowDraftRequest(@NotNull JsonNode workflow) {
+    }
+}

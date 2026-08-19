@@ -1,28 +1,28 @@
 :root {
   font-family:
     Inter, "SF Pro Text", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
-  color: #1e2928;
-  background: #f3f6f5;
+  color: #1f2937;
+  background: #f5f7fb;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 
-  --color-ink: #1e2928;
-  --color-muted: #75827f;
-  --color-subtle: #96a19f;
-  --color-line: #dce3e1;
-  --color-line-soft: #e8edeb;
-  --color-panel: #fbfcfc;
-  --color-canvas: #f3f6f5;
-  --color-rail: #162b29;
-  --color-rail-hover: #213b38;
-  --color-accent: #0d8b7d;
-  --color-accent-strong: #096b61;
-  --color-accent-soft: #e7f5f2;
-  --color-warning: #b87a22;
-  --color-danger: #c54f45;
-  --shadow-panel: 0 5px 16px rgba(36, 58, 54, 0.07);
+  --color-ink: #1f2937;
+  --color-muted: #667085;
+  --color-subtle: #8a94a6;
+  --color-line: #e2e7ef;
+  --color-line-soft: #edf1f6;
+  --color-panel: #ffffff;
+  --color-canvas: #f5f7fb;
+  --color-rail: #26354d;
+  --color-rail-hover: #34445f;
+  --color-accent: #3370ff;
+  --color-accent-strong: #255fd6;
+  --color-accent-soft: #edf3ff;
+  --color-warning: #b7791f;
+  --color-danger: #c6453d;
+  --shadow-panel: 0 5px 16px rgba(30, 41, 59, 0.07);
 }
 
 * {
@@ -67,10 +67,11 @@ textarea {
 }
 
 button:focus-visible,
+a:focus-visible,
 input:focus-visible,
 select:focus-visible,
 textarea:focus-visible {
-  outline: 2px solid rgba(13, 139, 125, 0.45);
+  outline: 2px solid rgba(51, 112, 255, 0.42);
   outline-offset: 2px;
 }
 

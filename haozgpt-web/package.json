@@ -9,6 +9,7 @@
   "scripts": {
     "dev": "vite",
     "test": "vitest run",
+    "test:e2e": "playwright test",
     "typecheck": "vue-tsc -b",
     "build": "vite build",
     "preview": "vite preview"
@@ -16,13 +17,19 @@
   "dependencies": {
     "@lucide/vue": "^1.31.0",
     "@vue-flow/core": "^1.48.2",
+    "dompurify": "^3.4.13",
+    "marked": "^18.0.10",
     "pinia": "^4.0.2",
-    "vue": "^3.5.40"
+    "vue": "^3.5.40",
+    "vue-router": "^4.6.4"
   },
   "devDependencies": {
+    "@playwright/test": "^1.62.1",
     "@types/node": "^24.13.3",
     "@vitejs/plugin-vue": "^6.0.8",
+    "@vue/test-utils": "^2.4.11",
     "@vue/tsconfig": "^0.9.1",
+    "jsdom": "^27.0.1",
     "typescript": "~6.0.2",
     "vite": "^8.2.0",
     "vitest": "^4.1.10",

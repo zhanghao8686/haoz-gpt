@@ -1,48 +1,52 @@
 <script setup lang="ts">
-import { computed, markRaw, ref, type Component } from 'vue'
+import {
+  computed,
+  markRaw,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  watch,
+  type Component,
+} from 'vue'
 import { storeToRefs } from 'pinia'
 import {
   VueFlow,
   useVueFlow,
   type Connection,
+  type EdgeMouseEvent,
   type NodeDragEvent,
   type NodeMouseEvent,
 } from '@vue-flow/core'
 import {
-  ArrowLeft,
   Bot,
   BookOpen,
   Braces,
   ChevronDown,
-  ChevronUp,
   CircleStop,
-  Database,
-  FlaskConical,
   GitBranch,
   Globe,
-  History,
-  LayoutDashboard,
+  LoaderCircle,
   Maximize2,
   PanelRightClose,
   PanelRightOpen,
   Play,
-  Rocket,
   Save,
   Search,
-  Settings,
-  Sparkles,
-  TerminalSquare,
-  Wrench,
   Workflow,
+  Wrench,
   ZoomIn,
   ZoomOut,
 } from '@lucide/vue'
-import WorkflowNode from './components/WorkflowNode.vue'
+import { ApiError, apiErrorMessage, apiRequest } from '../../api'
 import {
   useWorkflowStore,
+  type WorkflowDraft,
   type WorkflowNodeConfig,
   type WorkflowNodeKind,
 } from '../../stores/workflow'
+import type { AgentDraft } from '../workbench/agentContext'
+import WorkflowNode from './components/WorkflowNode.vue'
 
 interface NodeLibraryItem {
   kind: WorkflowNodeKind
@@ -55,6 +59,35 @@ interface NodeLibraryGroup {
   label: string
   items: NodeLibraryItem[]
 }
+
+interface ModelSummary {
+  id: number
+  name: string
+  capability: 'CHAT' | 'EMBEDDING' | 'RERANK'
+  status: 'ENABLED' | 'DISABLED'
+}
+
+interface ProviderSummary {
+  models: ModelSummary[]
+}
+
+interface KnowledgeBaseSummary {
+  id: number
+  name: string
+  status: 'ACTIVE' | 'ARCHIVED'
+}
+
+interface WorkflowDraftResponse {
+  version: number
+  schemaVersion: number
+  workflow: WorkflowDraft
+}
+
+const props = defineProps<{
+  agent: AgentDraft
+  focusNodeId?: string
+  workflowIssue?: string
+}>()
 
 const workflowStore = useWorkflowStore()
 const { nodes, edges, selectedNode, selectedNodeId, isDirty } = storeToRefs(workflowStore)
@@ -69,7 +102,17 @@ const canvasElement = ref<HTMLElement>()
 const searchQuery = ref('')
 const inspectorTab = ref<'config' | 'input' | 'output'>('config')
 const inspectorCollapsed = ref(false)
-const debugExpanded = ref(false)
+const mobileWorkflowPanel = ref<'library' | 'canvas' | 'inspector'>('canvas')
+const chatModels = ref<ModelSummary[]>([])
+const knowledgeBases = ref<KnowledgeBaseSummary[]>([])
+const workflowVersion = ref(0)
+const isLoadingWorkflow = ref(false)
+const isSavingDraft = ref(false)
+const workbenchError = ref('')
+let catalogLoadSequence = 0
+let workflowLoadSequence = 0
+let saveSequence = 0
+let isUnmounted = false
 
 const nodeTypes = {
   workflow: markRaw(WorkflowNode),
@@ -115,20 +158,138 @@ const filteredGroups = computed(() => {
   if (!query) {
     return libraryGroups
   }
-
   return libraryGroups
-    .map((group) => ({
+    .map(group => ({
       ...group,
-      items: group.items.filter((item) => item.label.toLocaleLowerCase().includes(query)),
+      items: group.items.filter(item => item.label.toLocaleLowerCase().includes(query)),
     }))
-    .filter((group) => group.items.length > 0)
+    .filter(group => group.items.length > 0)
 })
-
 const selectedConfig = computed(() => selectedNode.value?.data.config)
 const selectedRows = computed(() => selectedNode.value?.data.rows ?? [])
 const selectedNodeIcon = computed(() =>
   selectedNode.value ? nodeIcons[selectedNode.value.data.kind] : Bot,
 )
+const agentKnowledgeBases = computed(() =>
+  knowledgeBases.value.filter(({ id }) => props.agent.knowledgeBaseIds.includes(id)),
+)
+const workflowIssueMessage = computed(() =>
+  props.workflowIssue === 'workflow-invalid'
+    ? '工作流校验失败，请检查节点连接和整体结构。'
+    : '',
+)
+
+/**
+ * 选中调试失败节点并把画布视口移动到该节点。
+ */
+async function focusRequestedNode(): Promise<void> {
+  const nodeId = props.focusNodeId?.trim()
+  if (!nodeId || !nodes.value.some(node => node.id === nodeId)) {
+    return
+  }
+  workflowStore.selectNode(nodeId)
+  inspectorTab.value = 'config'
+  inspectorCollapsed.value = false
+  mobileWorkflowPanel.value = 'inspector'
+  await nextTick()
+  if (!isUnmounted && props.focusNodeId?.trim() === nodeId) {
+    void fitView({
+      nodes: [nodeId],
+      padding: 0.45,
+      duration: 200,
+    })
+  }
+}
+
+/**
+ * 将未知错误转为界面可读信息。
+ *
+ * @param error 捕获到的错误
+ * @return 错误说明
+ */
+function errorDetail(error: unknown): string {
+  return apiErrorMessage(error, '请求失败，请稍后重试')
+}
+
+/**
+ * 查询工作流节点配置需要的聊天模型和知识库目录。
+ */
+async function loadCatalogs(): Promise<void> {
+  const loadSequence = ++catalogLoadSequence
+  try {
+    const [providers, knowledgeResponse] = await Promise.all([
+      apiRequest<ProviderSummary[]>('/api/admin/v1/model-providers'),
+      apiRequest<KnowledgeBaseSummary[]>('/api/admin/v1/knowledge-bases'),
+    ])
+    if (isUnmounted || loadSequence !== catalogLoadSequence) {
+      return
+    }
+    chatModels.value = providers.flatMap(({ models }) =>
+      models.filter(({ capability, status }) => capability === 'CHAT' && status === 'ENABLED'),
+    )
+    knowledgeBases.value = knowledgeResponse.filter(({ status }) => status === 'ACTIVE')
+  } catch (error) {
+    if (!isUnmounted && loadSequence === catalogLoadSequence) {
+      workbenchError.value = errorDetail(error)
+    }
+  }
+}
+
+/**
+ * 查询指定 Agent 的最新工作流；首次使用时生成最小本地草稿。
+ *
+ * @param agent 当前 Agent
+ */
+async function loadWorkflowDraft(agent: AgentDraft): Promise<void> {
+  const loadSequence = ++workflowLoadSequence
+  const agentId = agent.id
+  isLoadingWorkflow.value = true
+  workbenchError.value = ''
+  try {
+    const response = await apiRequest<WorkflowDraftResponse>(
+      `/api/admin/v1/agents/${agentId}/workflow-draft`,
+    )
+    if (
+      isUnmounted
+      || loadSequence !== workflowLoadSequence
+      || props.agent.id !== agentId
+    ) {
+      return
+    }
+    workflowStore.loadDraft(response.workflow)
+    workflowVersion.value = response.version
+    await focusRequestedNode()
+  } catch (error) {
+    if (
+      isUnmounted
+      || loadSequence !== workflowLoadSequence
+      || props.agent.id !== agentId
+    ) {
+      return
+    }
+    if (error instanceof ApiError && error.status === 404) {
+      workflowStore.createStarterDraft(agent.modelConfigId)
+      workflowVersion.value = 0
+      await focusRequestedNode()
+    } else {
+      workbenchError.value = errorDetail(error)
+    }
+  } finally {
+    if (!isUnmounted && loadSequence === workflowLoadSequence) {
+      isLoadingWorkflow.value = false
+    }
+  }
+}
+
+/**
+ * 并行加载节点目录和当前 Agent 草稿。
+ */
+async function loadWorkbench(): Promise<void> {
+  await Promise.all([
+    loadCatalogs(),
+    loadWorkflowDraft(props.agent),
+  ])
+}
 
 /**
  * 将节点库条目写入拖拽数据。
@@ -157,6 +318,26 @@ function allowCanvasDrop(event: DragEvent): void {
 }
 
 /**
+ * 新增节点，并为大模型节点补齐首个可用聊天模型。
+ *
+ * @param kind 节点类型
+ * @param position 节点位置
+ */
+function addWorkbenchNode(
+  kind: WorkflowNodeKind,
+  position: { x: number; y: number },
+): void {
+  const node = workflowStore.addNode(kind, position)
+  const defaultModel = chatModels.value[0]
+  if (kind === 'llm' && defaultModel) {
+    workflowStore.updateNodeConfig(node.id, {
+      modelConfigId: defaultModel.id,
+      model: defaultModel.name,
+    })
+  }
+}
+
+/**
  * 在拖拽释放位置新增节点。
  *
  * @param event 拖拽事件
@@ -167,12 +348,10 @@ function dropNode(event: DragEvent): void {
   if (!kind) {
     return
   }
-
-  const position = screenToFlowCoordinate({
+  addWorkbenchNode(kind, screenToFlowCoordinate({
     x: event.clientX,
     y: event.clientY,
-  })
-  workflowStore.addNode(kind, position)
+  }))
 }
 
 /**
@@ -182,7 +361,7 @@ function dropNode(event: DragEvent): void {
  */
 function addNodeFromLibrary(kind: WorkflowNodeKind): void {
   const bounds = canvasElement.value?.getBoundingClientRect()
-  const screenPosition = bounds
+  const screenPosition = bounds && bounds.width > 0 && bounds.height > 0
     ? {
         x: bounds.left + bounds.width / 2,
         y: bounds.top + bounds.height / 2,
@@ -190,10 +369,11 @@ function addNodeFromLibrary(kind: WorkflowNodeKind): void {
     : { x: 640, y: 420 }
   const position = screenToFlowCoordinate(screenPosition)
   const offset = nodes.value.length * 8
-  workflowStore.addNode(kind, {
+  addWorkbenchNode(kind, {
     x: position.x - 105 + offset,
     y: position.y - 60 + offset,
   })
+  mobileWorkflowPanel.value = 'canvas'
 }
 
 /**
@@ -213,6 +393,40 @@ function connectNodes(connection: Connection): void {
 function selectCanvasNode(event: NodeMouseEvent): void {
   workflowStore.selectNode(event.node.id)
   inspectorCollapsed.value = false
+}
+
+/**
+ * 同步画布连线选择状态。
+ *
+ * @param event 连线点击事件
+ */
+function selectCanvasEdge(event: EdgeMouseEvent): void {
+  workflowStore.selectEdge(event.edge.id)
+}
+
+/**
+ * 判断键盘事件是否来自文本编辑控件。
+ *
+ * @param target 键盘事件目标
+ * @return 是否正在编辑文本
+ */
+function isEditableTarget(target: EventTarget | null): boolean {
+  return target instanceof HTMLElement
+    && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))
+}
+
+/**
+ * 使用删除键移除当前选中的普通节点或连线。
+ *
+ * @param event 键盘事件
+ */
+function deleteSelectedElement(event: KeyboardEvent): void {
+  if (!['Backspace', 'Delete'].includes(event.key) || isEditableTarget(event.target)) {
+    return
+  }
+  if (workflowStore.removeSelectedElement()) {
+    event.preventDefault()
+  }
 }
 
 /**
@@ -256,25 +470,54 @@ function numericValue(event: Event): number {
 }
 
 /**
+ * 同步当前大模型节点的模型主键和名称。
+ *
+ * @param event 模型选择事件
+ */
+function updateSelectedModel(event: Event): void {
+  const modelConfigId = numericValue(event)
+  const model = chatModels.value.find(({ id }) => id === modelConfigId)
+  updateSelectedConfig({
+    modelConfigId,
+    model: model?.name,
+  })
+}
+
+/**
+ * 切换知识节点绑定的知识库。
+ *
+ * @param knowledgeBaseId 知识库主键
+ * @param checked 是否选中
+ */
+function toggleKnowledgeBase(knowledgeBaseId: number, checked: boolean): void {
+  const selectedIds = selectedConfig.value?.knowledgeBaseIds ?? []
+  updateSelectedConfig({
+    knowledgeBaseIds: checked
+      ? [...selectedIds, knowledgeBaseId]
+      : selectedIds.filter(id => id !== knowledgeBaseId),
+  })
+}
+
+/**
  * 切换布尔节点配置。
  *
  * @param key 配置键
  */
-function toggleConfig(key: 'stream' | 'showReferences'): void {
+function toggleConfig(key: 'stream' | 'showReferences' | 'queryOptimization'): void {
   updateSelectedConfig({
     [key]: !selectedConfig.value?.[key],
   })
 }
 
 /**
- * 调用画布缩放方法并忽略动画返回值。
+ * 调用画布放大方法。
  */
 function zoomCanvasIn(): void {
   void zoomIn()
 }
 
 /**
- * 调用画布缩小方法并忽略动画返回值。
+ * 调用画布缩小方法。
  */
 function zoomCanvasOut(): void {
   void zoomOut()
@@ -292,91 +535,171 @@ function fitCanvas(): void {
  */
 function toggleInspector(): void {
   inspectorCollapsed.value = !inspectorCollapsed.value
+  if (inspectorCollapsed.value && mobileWorkflowPanel.value === 'inspector') {
+    mobileWorkflowPanel.value = 'canvas'
+  }
 }
 
 /**
- * 切换底部调试台展开状态。
+ * 切换移动端工作流面板。
+ *
+ * @param panel 目标面板
  */
-function toggleDebug(): void {
-  debugExpanded.value = !debugExpanded.value
+function showMobileWorkflowPanel(panel: 'library' | 'canvas' | 'inspector'): void {
+  mobileWorkflowPanel.value = panel
+  if (panel === 'inspector') {
+    inspectorCollapsed.value = false
+  }
 }
 
 /**
- * 提交当前本地草稿状态。
+ * 保存当前 Agent 的新工作流草稿版本。
  */
-function saveDraft(): void {
-  workflowStore.markSaved()
+async function saveDraft(): Promise<void> {
+  if (isSavingDraft.value) {
+    return
+  }
+  const agentId = props.agent.id
+  const draft = workflowStore.toDraft()
+  const serializedDraft = JSON.stringify(draft)
+  const requestSequence = ++saveSequence
+  isSavingDraft.value = true
+  workbenchError.value = ''
+  try {
+    const response = await apiRequest<WorkflowDraftResponse>(
+      `/api/admin/v1/agents/${agentId}/workflow-drafts`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ workflow: draft }),
+      },
+    )
+    if (
+      isUnmounted
+      || requestSequence !== saveSequence
+      || props.agent.id !== agentId
+    ) {
+      return
+    }
+    workflowVersion.value = response.version
+    if (JSON.stringify(workflowStore.toDraft()) === serializedDraft) {
+      workflowStore.markSaved()
+    }
+  } catch (error) {
+    if (!isUnmounted && requestSequence === saveSequence) {
+      workbenchError.value = errorDetail(error)
+    }
+  } finally {
+    if (!isUnmounted && requestSequence === saveSequence) {
+      isSavingDraft.value = false
+    }
+  }
 }
+
+onMounted(() => {
+  window.addEventListener('keydown', deleteSelectedElement)
+  void loadWorkbench()
+})
+watch(
+  () => props.agent.id,
+  () => {
+    saveSequence += 1
+    isSavingDraft.value = false
+    void loadWorkflowDraft(props.agent)
+  },
+)
+watch(
+  () => props.focusNodeId,
+  () => {
+    void focusRequestedNode()
+  },
+)
+onBeforeUnmount(() => {
+  isUnmounted = true
+  catalogLoadSequence += 1
+  workflowLoadSequence += 1
+  saveSequence += 1
+  window.removeEventListener('keydown', deleteSelectedElement)
+})
 </script>
 
 <template>
   <main class="workbench-shell">
     <header class="workbench-header">
       <div class="workbench-title">
-        <button class="icon-button icon-button--bordered" type="button" title="返回应用列表">
-          <ArrowLeft :size="16" />
-        </button>
+        <span class="workbench-app-icon"><Workflow :size="18" /></span>
         <div class="workbench-title__copy">
-          <strong>智能客服助手</strong>
-          <span>Agent 工作流 · 草稿 v1</span>
+          <strong>{{ props.agent.name }}</strong>
+          <span>Agent 工作流 · 草稿 v{{ workflowVersion }}</span>
         </div>
       </div>
 
-      <div class="save-status" :class="{ 'save-status--dirty': isDirty }">
-        {{ isDirty ? '有未保存更改' : '所有更改已保存' }}
+      <div
+        class="save-status"
+        :class="{
+          'save-status--dirty': isDirty,
+          'save-status--saving': isSavingDraft,
+        }"
+      >
+        {{ isSavingDraft ? '正在保存' : isDirty ? '有未保存更改' : '所有更改已保存' }}
       </div>
 
-      <div class="workbench-actions">
-        <button class="icon-button icon-button--bordered" type="button" title="版本历史" disabled>
-          <History :size="16" />
-        </button>
-        <button class="secondary-button" type="button" @click="toggleDebug">
-          <FlaskConical :size="15" />
-          <span>调试</span>
-        </button>
-        <button class="primary-button" type="button" :disabled="!isDirty" @click="saveDraft">
-          <Save :size="15" />
-          <span>保存草稿</span>
-        </button>
-        <button class="publish-button" type="button" title="发布" disabled>
-          <Rocket :size="15" />
-        </button>
-      </div>
+      <button
+        class="primary-button"
+        type="button"
+        data-testid="save-workflow-button"
+        title="保存草稿"
+        aria-label="保存草稿"
+        :disabled="!isDirty || isLoadingWorkflow || isSavingDraft"
+        @click="saveDraft"
+      >
+        <LoaderCircle v-if="isSavingDraft" class="spin" :size="15" />
+        <Save v-else :size="15" />
+        <span>{{ isSavingDraft ? '保存中' : '保存草稿' }}</span>
+      </button>
     </header>
 
     <div
       class="workbench-grid"
-      :class="{
-        'workbench-grid--inspector-collapsed': inspectorCollapsed,
-      }"
+      :class="{ 'workbench-grid--inspector-collapsed': inspectorCollapsed }"
     >
-      <aside class="feature-rail" aria-label="全局功能">
-        <div class="feature-rail__logo" title="HaozGPT">
-          <Sparkles :size="18" />
-        </div>
-        <button class="rail-button" type="button" title="应用" disabled>
-          <LayoutDashboard :size="18" />
+      <nav class="mobile-workflow-toolbar" aria-label="移动端工作流面板">
+        <button
+          type="button"
+          data-testid="mobile-workflow-panel-library"
+          :class="{ 'mobile-workflow-toolbar__button--active': mobileWorkflowPanel === 'library' }"
+          :aria-pressed="mobileWorkflowPanel === 'library'"
+          @click="showMobileWorkflowPanel('library')"
+        >
+          <Braces :size="14" />
+          <span>节点库</span>
         </button>
-        <button class="rail-button" type="button" title="知识库" disabled>
-          <Database :size="18" />
+        <button
+          type="button"
+          data-testid="mobile-workflow-panel-canvas"
+          :class="{ 'mobile-workflow-toolbar__button--active': mobileWorkflowPanel === 'canvas' }"
+          :aria-pressed="mobileWorkflowPanel === 'canvas'"
+          @click="showMobileWorkflowPanel('canvas')"
+        >
+          <Workflow :size="14" />
+          <span>画布</span>
         </button>
-        <button class="rail-button rail-button--active" type="button" title="工作流">
-          <Workflow :size="18" />
+        <button
+          type="button"
+          data-testid="mobile-workflow-panel-inspector"
+          :class="{ 'mobile-workflow-toolbar__button--active': mobileWorkflowPanel === 'inspector' }"
+          :aria-pressed="mobileWorkflowPanel === 'inspector'"
+          @click="showMobileWorkflowPanel('inspector')"
+        >
+          <PanelRightOpen :size="14" />
+          <span>节点配置</span>
         </button>
-        <button class="rail-button" type="button" title="工具" disabled>
-          <Wrench :size="18" />
-        </button>
-        <button class="rail-button" type="button" title="运行记录" disabled>
-          <History :size="18" />
-        </button>
-        <div class="feature-rail__spacer" />
-        <button class="rail-button" type="button" title="设置" disabled>
-          <Settings :size="18" />
-        </button>
-        <div class="feature-rail__avatar">ZH</div>
-      </aside>
+      </nav>
 
-      <aside class="node-library">
+      <aside
+        class="node-library"
+        :class="{ 'mobile-workflow-panel--active': mobileWorkflowPanel === 'library' }"
+        aria-label="工作流节点库"
+      >
         <div class="panel-heading">
           <strong>节点库</strong>
           <span>拖拽至画布</span>
@@ -414,20 +737,39 @@ function saveDraft(): void {
           </section>
         </div>
 
-        <div v-if="filteredGroups.length === 0" class="node-library__empty">没有匹配节点</div>
+        <div v-if="filteredGroups.length === 0" class="node-library__empty">
+          没有匹配节点
+        </div>
       </aside>
 
       <section
         ref="canvasElement"
         class="workflow-canvas"
+        :class="{ 'mobile-workflow-panel--active': mobileWorkflowPanel === 'canvas' }"
+        aria-label="工作流画布"
         @dragover="allowCanvasDrop"
         @drop="dropNode"
       >
+        <p
+          v-if="workflowIssueMessage && !isLoadingWorkflow && !workbenchError"
+          class="workflow-issue"
+          data-testid="workflow-issue"
+          role="alert"
+        >
+          {{ workflowIssueMessage }}
+        </p>
+        <p v-if="workbenchError" class="workbench-error" role="alert">
+          {{ workbenchError }}
+        </p>
+        <div v-if="isLoadingWorkflow" class="workflow-loading" aria-live="polite">
+          <LoaderCircle class="spin" :size="16" />
+          <span>正在加载工作流草稿</span>
+        </div>
         <div class="canvas-breadcrumb">
           <Workflow :size="12" />
           <span>主流程</span>
           <span>/</span>
-          <strong>客服知识问答</strong>
+          <strong>{{ props.agent.name }}</strong>
         </div>
 
         <VueFlow
@@ -442,9 +784,11 @@ function saveDraft(): void {
           :snap-grid="[18, 18]"
           :default-edge-options="{ type: 'smoothstep' }"
           :connection-line-style="{ stroke: '#54a99c', strokeWidth: 2 }"
+          :delete-key-code="null"
           fit-view-on-init
           @connect="connectNodes"
           @node-click="selectCanvasNode"
+          @edge-click="selectCanvasEdge"
           @node-drag-stop="persistNodePosition"
         />
 
@@ -453,6 +797,7 @@ function saveDraft(): void {
           class="inspector-open-button"
           type="button"
           title="展开配置"
+          aria-label="展开配置"
           @click="toggleInspector"
         >
           <PanelRightOpen :size="16" />
@@ -469,27 +814,14 @@ function saveDraft(): void {
             <Maximize2 :size="15" />
           </button>
         </div>
-
-        <section class="debug-dock" :class="{ 'debug-dock--expanded': debugExpanded }">
-          <button class="debug-dock__toggle" type="button" @click="toggleDebug">
-            <TerminalSquare :size="15" />
-            <strong>调试台</strong>
-            <span class="debug-dock__summary">当前草稿暂无运行记录</span>
-            <span class="debug-dock__state">等待运行</span>
-            <ChevronDown v-if="debugExpanded" :size="15" />
-            <ChevronUp v-else :size="15" />
-          </button>
-          <div v-if="debugExpanded" class="debug-dock__body">
-            <div class="debug-empty">
-              <FlaskConical :size="20" />
-              <strong>暂无调试记录</strong>
-              <span>当前草稿还没有运行记录</span>
-            </div>
-          </div>
-        </section>
       </section>
 
-      <aside v-if="!inspectorCollapsed" class="node-inspector">
+      <aside
+        v-if="!inspectorCollapsed"
+        class="node-inspector"
+        :class="{ 'mobile-workflow-panel--active': mobileWorkflowPanel === 'inspector' }"
+        aria-label="节点配置"
+      >
         <div class="inspector-header">
           <span class="inspector-header__icon">
             <component :is="selectedNodeIcon" :size="16" />
@@ -498,7 +830,13 @@ function saveDraft(): void {
             <strong>{{ selectedNode?.data.title ?? '节点配置' }}</strong>
             <span>{{ selectedNode?.data.subtitle ?? '选择画布节点' }}</span>
           </div>
-          <button class="icon-button" type="button" title="收起配置" @click="toggleInspector">
+          <button
+            class="icon-button"
+            type="button"
+            title="收起配置"
+            aria-label="收起配置"
+            @click="toggleInspector"
+          >
             <PanelRightClose :size="16" />
           </button>
         </div>
@@ -533,12 +871,12 @@ function saveDraft(): void {
                 <span class="field__label">模型 <small>必填</small></span>
                 <span class="select-control">
                   <select
-                    :value="selectedConfig?.model"
-                    @change="updateSelectedConfig({ model: inputValue($event) })"
+                    :value="selectedConfig?.modelConfigId"
+                    @change="updateSelectedModel"
                   >
-                    <option>Qwen3-32B</option>
-                    <option>GPT-5</option>
-                    <option>DeepSeek-V3</option>
+                    <option v-for="model in chatModels" :key="model.id" :value="model.id">
+                      {{ model.name }}
+                    </option>
                   </select>
                   <ChevronDown :size="14" />
                 </span>
@@ -607,28 +945,65 @@ function saveDraft(): void {
                 <strong>检索设置</strong>
               </div>
               <label class="field">
-                <span class="field__label">知识库</span>
+                <span class="field__label">知识库 <small>可多选</small></span>
+                <span class="checkbox-list">
+                  <label v-for="knowledgeBase in agentKnowledgeBases" :key="knowledgeBase.id">
+                    <input
+                      type="checkbox"
+                      :value="knowledgeBase.id"
+                      :checked="selectedConfig?.knowledgeBaseIds?.includes(knowledgeBase.id)"
+                      @change="toggleKnowledgeBase(
+                        knowledgeBase.id,
+                        ($event.target as HTMLInputElement).checked,
+                      )"
+                    />
+                    <span>{{ knowledgeBase.name }}</span>
+                  </label>
+                  <span v-if="!agentKnowledgeBases.length">当前 Agent 未绑定知识库</span>
+                </span>
+              </label>
+              <label class="field">
+                <span class="field__label">检索模式</span>
                 <span class="select-control">
                   <select
-                    :value="selectedConfig?.knowledgeBase"
-                    @change="updateSelectedConfig({ knowledgeBase: inputValue($event) })"
+                    :value="selectedConfig?.retrievalMode ?? 'HYBRID'"
+                    @change="updateSelectedConfig({
+                      retrievalMode: inputValue($event) as 'SEMANTIC' | 'KEYWORD' | 'HYBRID',
+                    })"
                   >
-                    <option>HaozGPT 产品文档</option>
-                    <option>研发规范知识库</option>
+                    <option value="SEMANTIC">语义</option>
+                    <option value="KEYWORD">关键词</option>
+                    <option value="HYBRID">混合</option>
                   </select>
                   <ChevronDown :size="14" />
                 </span>
               </label>
+              <button
+                class="toggle-row"
+                type="button"
+                data-testid="query-optimization-toggle"
+                :aria-pressed="Boolean(selectedConfig?.queryOptimization)"
+                @click="toggleConfig('queryOptimization')"
+              >
+                <span>问题优化</span>
+                <span
+                  class="toggle"
+                  :class="{ 'toggle--on': selectedConfig?.queryOptimization }"
+                />
+              </button>
               <label class="field">
-                <span class="field__label">召回数量 <small>{{ selectedConfig?.topK ?? 6 }}</small></span>
+                <span class="field__label">
+                  引用预算
+                  <small>{{ selectedConfig?.citationTokenBudget ?? 3000 }} Tokens</small>
+                </span>
                 <input
                   class="range-control"
                   type="range"
-                  min="1"
-                  max="12"
-                  step="1"
-                  :value="selectedConfig?.topK"
-                  @input="updateSelectedConfig({ topK: numericValue($event) })"
+                  min="100"
+                  max="3000"
+                  step="100"
+                  :value="selectedConfig?.citationTokenBudget ?? 3000"
+                  @input="updateSelectedConfig({ citationTokenBudget: numericValue($event) })"
                 />
               </label>
             </section>
@@ -672,36 +1047,45 @@ function saveDraft(): void {
 
 <style scoped>
 .workbench-shell {
-  width: 100vw;
-  height: 100vh;
-  min-height: 640px;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
   display: grid;
-  grid-template-rows: 52px minmax(0, 1fr);
+  grid-template-rows: 54px minmax(0, 1fr);
   overflow: hidden;
   background: var(--color-canvas);
 }
 
 .workbench-header {
   position: relative;
-  z-index: 30;
+  z-index: 20;
+  min-width: 0;
   display: grid;
-  grid-template-columns: minmax(248px, 1fr) auto minmax(340px, 1fr);
+  grid-template-columns: minmax(0, 1fr) auto auto;
   align-items: center;
   gap: 16px;
-  padding: 0 16px 0 14px;
-  background: #fbfcfc;
+  padding: 0 14px;
+  background: #ffffff;
   border-bottom: 1px solid var(--color-line);
-}
-
-.workbench-title,
-.workbench-actions {
-  display: flex;
-  align-items: center;
 }
 
 .workbench-title {
   min-width: 0;
+  display: flex;
+  align-items: center;
   gap: 10px;
+}
+
+.workbench-app-icon {
+  width: 32px;
+  height: 32px;
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  color: var(--color-accent-strong);
+  background: var(--color-accent-soft);
+  border-radius: 6px;
 }
 
 .workbench-title__copy {
@@ -717,15 +1101,14 @@ function saveDraft(): void {
 }
 
 .workbench-title__copy strong {
-  color: #1c2826;
-  font-size: 14px;
-  line-height: 1.1;
+  color: var(--color-ink);
+  font-size: 13px;
 }
 
 .workbench-title__copy span {
-  margin-top: 4px;
-  color: #83908e;
-  font-size: 10px;
+  margin-top: 3px;
+  color: var(--color-subtle);
+  font-size: 9px;
 }
 
 .save-status {
@@ -733,7 +1116,7 @@ function saveDraft(): void {
   align-items: center;
   gap: 7px;
   color: #64716f;
-  font-size: 11px;
+  font-size: 10px;
   white-space: nowrap;
 }
 
@@ -750,75 +1133,25 @@ function saveDraft(): void {
   color: #9b681f;
 }
 
-.save-status--dirty::before {
+.save-status--dirty::before,
+.save-status--saving::before {
   background: #d38a28;
   box-shadow: 0 0 0 3px #fff1d9;
 }
 
-.workbench-actions {
-  justify-content: flex-end;
-  gap: 7px;
-}
-
-.icon-button,
-.rail-button {
-  display: grid;
-  place-items: center;
-  border: 1px solid transparent;
-  background: transparent;
-}
-
-.icon-button {
-  width: 32px;
-  height: 32px;
-  color: #586663;
-  border-radius: 6px;
-}
-
-.icon-button:hover:not(:disabled) {
-  color: #23312f;
-  background: #edf3f1;
-}
-
-.icon-button--bordered {
-  color: #52615f;
-  background: #ffffff;
-  border-color: #d9e1df;
-}
-
-.icon-button:disabled,
-.publish-button:disabled {
-  opacity: 0.48;
-}
-
-.primary-button,
-.secondary-button,
-.publish-button {
+.primary-button {
   height: 34px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 7px;
-  border-radius: 6px;
-  font-size: 12px;
-  font-weight: 650;
-}
-
-.primary-button,
-.secondary-button {
   padding: 0 13px;
-}
-
-.secondary-button {
-  color: #2d3a38;
-  background: #ffffff;
-  border: 1px solid #d8e0de;
-}
-
-.primary-button {
   color: #ffffff;
   background: var(--color-accent-strong);
   border: 1px solid var(--color-accent-strong);
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 700;
 }
 
 .primary-button:disabled {
@@ -827,87 +1160,29 @@ function saveDraft(): void {
   border-color: #d8dfdd;
 }
 
-.publish-button {
-  width: 34px;
-  color: #ffffff;
-  background: var(--color-accent);
-  border: 1px solid var(--color-accent);
-}
-
 .workbench-grid {
+  min-width: 0;
   min-height: 0;
   display: grid;
-  grid-template-columns: 62px 246px minmax(0, 1fr) 324px;
+  grid-template-columns: 220px minmax(0, 1fr) 300px;
   transition: grid-template-columns 160ms ease;
 }
 
 .workbench-grid--inspector-collapsed {
-  grid-template-columns: 62px 246px minmax(0, 1fr);
+  grid-template-columns: 220px minmax(0, 1fr);
 }
 
-.feature-rail {
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
-  padding: 12px 0;
-  color: #93a29f;
-  background: var(--color-rail);
-  border-right: 1px solid #29413e;
-}
-
-.feature-rail__logo {
-  width: 34px;
-  height: 34px;
-  display: grid;
-  place-items: center;
-  margin-bottom: 9px;
-  color: #153c38;
-  background: #9ce8d8;
-  border-radius: 7px;
-}
-
-.rail-button {
-  width: 34px;
-  height: 34px;
-  color: #89a09c;
-  border-radius: 6px;
-}
-
-.rail-button:hover:not(:disabled),
-.rail-button--active {
-  color: #b4f1e4;
-  background: #24423e;
-  border-color: #36524f;
-}
-
-.rail-button:disabled {
-  opacity: 0.7;
-}
-
-.feature-rail__spacer {
-  flex: 1;
-}
-
-.feature-rail__avatar {
-  width: 31px;
-  height: 31px;
-  display: grid;
-  place-items: center;
-  color: #d4e3e0;
-  background: #34514d;
-  border: 1px solid #47645f;
-  border-radius: 50%;
-  font-size: 11px;
-  font-weight: 700;
+.mobile-workflow-toolbar {
+  display: none;
 }
 
 .node-library {
   min-width: 0;
   min-height: 0;
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr);
   padding: 15px 12px;
-  background: #f8faf9;
+  background: #f8fafc;
   border-right: 1px solid var(--color-line);
   overflow: hidden;
 }
@@ -943,7 +1218,7 @@ function saveDraft(): void {
   align-items: center;
   gap: 8px;
   padding: 0 10px;
-  margin-bottom: 16px;
+  margin-bottom: 14px;
   color: #96a29f;
   background: #ffffff;
   border: 1px solid var(--color-line);
@@ -951,8 +1226,8 @@ function saveDraft(): void {
 }
 
 .node-search:focus-within {
-  border-color: rgba(13, 139, 125, 0.65);
-  box-shadow: 0 0 0 2px rgba(13, 139, 125, 0.09);
+  border-color: rgba(51, 112, 255, 0.65);
+  box-shadow: 0 0 0 2px rgba(51, 112, 255, 0.09);
 }
 
 .node-search input {
@@ -964,12 +1239,8 @@ function saveDraft(): void {
   font-size: 11px;
 }
 
-.node-search input::placeholder {
-  color: #96a29f;
-}
-
 .node-library__groups {
-  height: calc(100% - 78px);
+  min-height: 0;
   overflow: auto;
   scrollbar-width: thin;
 }
@@ -1000,8 +1271,8 @@ function saveDraft(): void {
 }
 
 .node-library-item:hover {
-  background: #edf3f1;
-  border-color: #e0e8e5;
+  background: var(--color-accent-soft);
+  border-color: #dce5f3;
 }
 
 .node-library-item svg {
@@ -1067,14 +1338,21 @@ function saveDraft(): void {
   stroke: var(--color-accent-strong);
 }
 
-.canvas-breadcrumb {
+.canvas-breadcrumb,
+.workflow-loading,
+.workbench-error,
+.workflow-issue {
   position: absolute;
-  top: 14px;
   left: 16px;
   z-index: 9;
+}
+
+.canvas-breadcrumb {
+  top: 14px;
   display: flex;
   align-items: center;
   gap: 7px;
+  max-width: calc(100% - 74px);
   padding: 7px 9px;
   color: #6e7c79;
   background: rgba(255, 255, 255, 0.94);
@@ -1086,7 +1364,42 @@ function saveDraft(): void {
 }
 
 .canvas-breadcrumb strong {
+  min-width: 0;
+  overflow: hidden;
   color: #394744;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workflow-loading,
+.workbench-error,
+.workflow-issue {
+  top: 54px;
+  max-width: min(420px, calc(100% - 32px));
+  padding: 8px 10px;
+  border-radius: 5px;
+  font-size: 10px;
+}
+
+.workflow-loading {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: #526078;
+  background: #ffffff;
+  border: 1px solid #d8e0ea;
+}
+
+.workbench-error {
+  color: #9f342d;
+  background: #fff1ef;
+  border: 1px solid #f0cbc7;
+}
+
+.workflow-issue {
+  color: #963b35;
+  background: #fff4f2;
+  border: 1px solid #efcfcb;
 }
 
 .canvas-tools {
@@ -1099,9 +1412,28 @@ function saveDraft(): void {
   gap: 2px;
   padding: 3px;
   background: #ffffff;
-  border: 1px solid #d8e0de;
+  border: 1px solid #d8e0ea;
   border-radius: 6px;
   box-shadow: 0 3px 10px rgba(30, 52, 48, 0.08);
+}
+
+.icon-button,
+.inspector-open-button {
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  color: #586663;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+}
+
+.icon-button:hover,
+.inspector-open-button:hover {
+  color: #23312f;
+  background: var(--color-accent-soft);
 }
 
 .canvas-tools .icon-button {
@@ -1114,98 +1446,9 @@ function saveDraft(): void {
   top: 14px;
   right: 14px;
   z-index: 12;
-  width: 32px;
-  height: 32px;
-  display: grid;
-  place-items: center;
-  color: #53615e;
   background: #ffffff;
-  border: 1px solid #d8e0de;
-  border-radius: 6px;
+  border-color: #d8e0ea;
   box-shadow: 0 3px 10px rgba(30, 52, 48, 0.08);
-}
-
-.debug-dock {
-  position: absolute;
-  left: 16px;
-  right: 126px;
-  bottom: 14px;
-  z-index: 11;
-  color: #5f6d6a;
-  background: rgba(255, 255, 255, 0.96);
-  border: 1px solid #dbe3e1;
-  border-radius: 6px;
-  box-shadow: 0 4px 14px rgba(30, 52, 48, 0.07);
-  overflow: hidden;
-}
-
-.debug-dock--expanded {
-  height: 190px;
-}
-
-.debug-dock__toggle {
-  width: 100%;
-  height: 38px;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 0 10px;
-  color: inherit;
-  background: transparent;
-  border: 0;
-  font-size: 10px;
-  text-align: left;
-}
-
-.debug-dock__toggle strong {
-  color: #2f3e3b;
-  font-size: 11px;
-}
-
-.debug-dock__summary {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.debug-dock__state {
-  margin-left: auto;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  color: #7b8986;
-  white-space: nowrap;
-}
-
-.debug-dock__state::before {
-  content: "";
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #a9b3b1;
-}
-
-.debug-dock__body {
-  height: calc(100% - 38px);
-  display: grid;
-  place-items: center;
-  border-top: 1px solid #e6ebe9;
-}
-
-.debug-empty {
-  display: grid;
-  justify-items: center;
-  gap: 7px;
-  color: #82908d;
-}
-
-.debug-empty strong {
-  color: #4d5a57;
-  font-size: 12px;
-}
-
-.debug-empty span {
-  font-size: 10px;
 }
 
 .node-inspector {
@@ -1232,8 +1475,8 @@ function saveDraft(): void {
   flex: 0 0 auto;
   display: grid;
   place-items: center;
-  color: #0a7167;
-  background: #e6f5f1;
+  color: var(--color-accent-strong);
+  background: var(--color-accent-soft);
   border-radius: 5px;
 }
 
@@ -1278,7 +1521,7 @@ function saveDraft(): void {
 }
 
 .inspector-tab--active {
-  color: #0a7167;
+  color: var(--color-accent-strong);
   font-weight: 700;
 }
 
@@ -1335,14 +1578,14 @@ function saveDraft(): void {
 }
 
 .select-control:focus-within {
-  border-color: rgba(13, 139, 125, 0.65);
-  box-shadow: 0 0 0 2px rgba(13, 139, 125, 0.09);
+  border-color: rgba(51, 112, 255, 0.65);
+  box-shadow: 0 0 0 2px rgba(51, 112, 255, 0.09);
 }
 
 .select-control select {
   min-width: 0;
   width: 100%;
-  color: #34413f;
+  color: #344054;
   background: transparent;
   border: 0;
   appearance: none;
@@ -1354,13 +1597,41 @@ function saveDraft(): void {
   pointer-events: none;
 }
 
+.checkbox-list {
+  display: grid;
+  gap: 7px;
+  padding: 9px;
+  background: #ffffff;
+  border: 1px solid #dfe5e4;
+  border-radius: 5px;
+}
+
+.checkbox-list label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: #4d5a58;
+  font-size: 10px;
+}
+
+.checkbox-list input {
+  width: 14px;
+  height: 14px;
+  accent-color: var(--color-accent);
+}
+
+.checkbox-list > span {
+  color: #899693;
+  font-size: 10px;
+}
+
 .textarea-control {
   width: 100%;
   height: 104px;
   display: block;
   resize: vertical;
   padding: 9px 10px;
-  color: #53615e;
+  color: #526078;
   background: #ffffff;
   border: 1px solid #dfe5e4;
   border-radius: 5px;
@@ -1369,8 +1640,8 @@ function saveDraft(): void {
 }
 
 .textarea-control:focus {
-  border-color: rgba(13, 139, 125, 0.65);
-  box-shadow: 0 0 0 2px rgba(13, 139, 125, 0.09);
+  border-color: rgba(51, 112, 255, 0.65);
+  box-shadow: 0 0 0 2px rgba(51, 112, 255, 0.09);
 }
 
 .range-control {
@@ -1383,8 +1654,8 @@ function saveDraft(): void {
   display: inline-flex;
   align-items: center;
   padding: 4px 6px;
-  color: #08786c;
-  background: #e6f5f1;
+  color: var(--color-accent-strong);
+  background: var(--color-accent-soft);
   border: 1px solid #ceeae4;
   border-radius: 4px;
   font-size: 9px;
@@ -1461,94 +1732,117 @@ function saveDraft(): void {
   padding: 32px 12px;
 }
 
-@media (max-width: 1280px) {
-  .workbench-grid {
-    grid-template-columns: 58px 218px minmax(0, 1fr) 292px;
-  }
+.spin {
+  animation: spin 800ms linear infinite;
+}
 
-  .workbench-grid--inspector-collapsed {
-    grid-template-columns: 58px 218px minmax(0, 1fr);
-  }
-
-  .workbench-header {
-    grid-template-columns: minmax(220px, 1fr) auto minmax(300px, 1fr);
-  }
-
-  .node-library {
-    padding-inline: 10px;
-  }
-
-  .debug-dock__summary {
-    display: none;
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
   }
 }
 
 @media (max-width: 1024px) {
-  .workbench-header {
-    grid-template-columns: minmax(200px, 1fr) auto;
+  .workbench-grid {
+    grid-template-columns: 190px minmax(0, 1fr) 260px;
+  }
+
+  .workbench-grid--inspector-collapsed {
+    grid-template-columns: 190px minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 820px) {
+  .workbench-shell {
+    grid-template-rows: 54px minmax(0, 1fr);
   }
 
   .save-status {
     display: none;
   }
 
-  .workbench-grid {
-    grid-template-columns: 54px 190px minmax(0, 1fr) 260px;
-  }
-
-  .workbench-grid--inspector-collapsed {
-    grid-template-columns: 54px 190px minmax(0, 1fr);
-  }
-
-  .workbench-actions .secondary-button span,
-  .workbench-actions .primary-button span {
-    display: none;
-  }
-
-  .workbench-actions .secondary-button,
-  .workbench-actions .primary-button {
-    width: 34px;
-    padding: 0;
-  }
-}
-
-@media (max-width: 820px) {
   .workbench-grid,
   .workbench-grid--inspector-collapsed {
-    grid-template-columns: 52px minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: 42px minmax(0, 1fr);
+  }
+
+  .mobile-workflow-toolbar {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 4px;
+    padding: 5px 8px;
+    background: #f7f9fc;
+    border-bottom: 1px solid var(--color-line);
+  }
+
+  .mobile-workflow-toolbar button {
+    min-width: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    color: #667085;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 5px;
+    font-size: 10px;
+  }
+
+  .mobile-workflow-toolbar .mobile-workflow-toolbar__button--active {
+    color: var(--color-accent-strong);
+    background: #ffffff;
+    border-color: #d9e2f0;
   }
 
   .node-library,
+  .workflow-canvas,
   .node-inspector {
     display: none;
+    grid-row: 2;
   }
 
-  .workbench-header {
-    grid-template-columns: minmax(160px, 1fr) auto;
-    padding-right: 10px;
+  .node-library.mobile-workflow-panel--active {
+    display: grid;
   }
 
-  .workbench-title__copy span,
-  .workbench-actions .icon-button--bordered,
-  .publish-button {
-    display: none;
+  .workflow-canvas.mobile-workflow-panel--active,
+  .node-inspector.mobile-workflow-panel--active {
+    display: block;
   }
 
   .inspector-open-button {
     display: none;
   }
+}
 
-  .debug-dock {
-    right: 120px;
+@media (max-width: 520px) {
+  .workbench-header {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 8px;
+    padding-inline: 10px;
+  }
+
+  .workbench-title__copy span,
+  .primary-button span {
+    display: none;
+  }
+
+  .primary-button {
+    width: 34px;
+    padding: 0;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .workbench-grid,
-  .workflow-node,
   .toggle,
   .toggle::after {
     transition: none;
+  }
+
+  .spin {
+    animation: none;
   }
 }
 </style>

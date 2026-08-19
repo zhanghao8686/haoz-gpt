@@ -1,0 +1,20 @@
+spring:
+  web:
+    resources:
+      add-mappings: false
+
+springdoc:
+  api-docs:
+    enabled: false
+  swagger-ui:
+    enabled: false
+
+knife4j:
+  enable: false
+  production: true
+  setting:
+    custom-code: 404
+
+sa-token:
+  cookie:
+    secure: true

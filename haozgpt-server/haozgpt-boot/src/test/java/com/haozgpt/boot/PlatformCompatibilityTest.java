@@ -3,6 +3,8 @@ package com.haozgpt.boot;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import cn.dev33.satoken.stp.StpUtil;
+import java.net.CookieManager;
+import java.net.CookiePolicy;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -11,23 +13,31 @@ import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Import;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RestController;
 
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(
+        webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = {
+            "spring.flyway.enabled=false",
+            "haozgpt.security.master-key=MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
+            "haozgpt.security.public-origin=http://localhost:5173",
+            "haozgpt.system.admin.initialize=false",
+            "haozgpt.storage.access-key=test-access-key",
+            "haozgpt.storage.secret-key=test-secret-key"
+        })
 @Import(PlatformCompatibilityTest.CompatibilityController.class)
 class PlatformCompatibilityTest {
-
-    private static final String TOKEN_HEADER = "HAOZGPT_SESSION";
 
     @LocalServerPort
     private int serverPort;
 
     private final HttpClient httpClient = HttpClient.newBuilder()
             .followRedirects(HttpClient.Redirect.ALWAYS)
+            .cookieHandler(new CookieManager(null, CookiePolicy.ACCEPT_ALL))
             .build();
 
     /**
@@ -35,9 +45,9 @@ class PlatformCompatibilityTest {
      */
     @Test
     void exposesOpenApiAndSwaggerUi() throws Exception {
-        HttpResponse<String> apiDocsResponse = send("GET", "/v3/api-docs", null);
-        HttpResponse<String> swaggerUiResponse = send("GET", "/swagger-ui.html", null);
-        HttpResponse<String> knife4jResponse = send("GET", "/doc.html", null);
+        HttpResponse<String> apiDocsResponse = send("GET", "/v3/api-docs");
+        HttpResponse<String> swaggerUiResponse = send("GET", "/swagger-ui.html");
+        HttpResponse<String> knife4jResponse = send("GET", "/doc.html");
 
         assertThat(apiDocsResponse.statusCode()).isEqualTo(200);
         assertThat(apiDocsResponse.body()).contains("/compatibility/ping");
@@ -52,15 +62,15 @@ class PlatformCompatibilityTest {
      */
     @Test
     void supportsSaTokenWithoutRedis() throws Exception {
-        HttpResponse<String> loginResponse = send("POST", "/compatibility/auth/login", null);
-        String tokenValue = loginResponse.body();
+        HttpResponse<String> loginResponse = send("POST", "/compatibility/auth/login");
 
         assertThat(loginResponse.statusCode()).isEqualTo(200);
-        assertThat(tokenValue).isNotBlank();
-        assertThat(send("GET", "/compatibility/auth/session", tokenValue).body()).isEqualTo("true");
+        assertThat(loginResponse.headers().allValues(HttpHeaders.SET_COOKIE))
+                .anyMatch(cookie -> cookie.contains("HAOZGPT_SESSION="));
+        assertThat(send("GET", "/compatibility/auth/session").body()).isEqualTo("true");
 
-        assertThat(send("POST", "/compatibility/auth/logout", tokenValue).statusCode()).isEqualTo(200);
-        assertThat(send("GET", "/compatibility/auth/session", tokenValue).body()).isEqualTo("false");
+        assertThat(send("POST", "/compatibility/auth/logout").statusCode()).isEqualTo(200);
+        assertThat(send("GET", "/compatibility/auth/session").body()).isEqualTo("false");
     }
 
     /**
@@ -68,17 +78,14 @@ class PlatformCompatibilityTest {
      *
      * @param method HTTP 方法
      * @param path 请求路径
-     * @param tokenValue 可选的 Sa-Token
      * @return HTTP 响应
      */
-    private HttpResponse<String> send(String method, String path, String tokenValue) throws Exception {
-        HttpRequest.Builder requestBuilder = HttpRequest.newBuilder()
+    private HttpResponse<String> send(String method, String path) throws Exception {
+        HttpRequest request = HttpRequest.newBuilder()
                 .uri(URI.create("http://127.0.0.1:" + serverPort + path))
-                .method(method, HttpRequest.BodyPublishers.noBody());
-        if (tokenValue != null) {
-            requestBuilder.header(TOKEN_HEADER, tokenValue);
-        }
-        return httpClient.send(requestBuilder.build(), HttpResponse.BodyHandlers.ofString());
+                .method(method, HttpRequest.BodyPublishers.noBody())
+                .build();
+        return httpClient.send(request, HttpResponse.BodyHandlers.ofString());
     }
 
     @RestController
@@ -108,11 +115,10 @@ class PlatformCompatibilityTest {
         /**
          * 检查请求是否处于登录状态。
          *
-         * @param tokenValue 当前请求 Token，仅用于让 OpenAPI 展示请求头
          * @return 是否已登录
          */
         @GetMapping(value = "/compatibility/auth/session", produces = MediaType.TEXT_PLAIN_VALUE)
-        String session(@RequestHeader(name = TOKEN_HEADER, required = false) String tokenValue) {
+        String session() {
             return Boolean.toString(StpUtil.isLogin());
         }
 

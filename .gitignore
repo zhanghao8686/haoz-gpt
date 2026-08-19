@@ -6,6 +6,12 @@
 node_modules/
 dist/
 coverage/
+.playwright-cli/
+.specstory/
+.superpowers/
+haozgpt-web/.playwright-cli/
+haozgpt-web/output/
+output/
 
 target/
 *.log

@@ -1,0 +1,617 @@
+import DOMPurify from 'dompurify'
+import { marked } from 'marked'
+import { reactive, ref } from 'vue'
+import { createUnauthorizedResponseHandler } from '../api'
+import { consumeDebugEventStream, type DebugServerEvent } from '../views/agent/debugSse'
+
+export type ChatMessageStatus = 'running' | 'completed' | 'stopped' | 'failed'
+export type RunStatus = 'idle' | 'running' | 'completed' | 'stopped' | 'failed'
+export type RunStepStatus = 'running' | 'succeeded' | 'failed'
+
+export interface ChatCitation {
+  documentId?: number
+  documentName: string
+  headingPath?: string
+  chunkId?: number | string
+  position?: number | string
+  indexVersion?: number | string
+}
+
+export interface ChatMessage {
+  id: string
+  role: 'user' | 'assistant'
+  content: string
+  status: ChatMessageStatus
+  citations: ChatCitation[]
+  runId?: number
+  requestId?: string
+  error?: string
+  createdAt?: string
+}
+
+export interface RunStep {
+  nodeId: string
+  nodeType: string
+  label: string
+  status: RunStepStatus
+  summary?: string
+  durationMs?: number
+}
+
+export interface RunProjection {
+  status: RunStatus
+  runId?: number
+  workflowVersion?: number
+  durationMs?: number
+  error?: string
+  errorType?: string
+  failedNodeId?: string
+  requestId?: string
+  steps: RunStep[]
+  citations: ChatCitation[]
+}
+
+export interface AgentRunRequest {
+  endpoint: string
+  body: Record<string, unknown>
+  assistantMessage: ChatMessage
+  credentials?: RequestCredentials
+}
+
+class AgentRunResponseError extends Error {
+  readonly status: number
+  readonly errorType?: string
+  readonly failedNodeId?: string
+  readonly requestId?: string
+
+  /**
+   * 保存运行接口失败响应中的可定位信息。
+   *
+   * @param status HTTP 状态码
+   * @param message 安全错误说明
+   * @param errorType 稳定错误类型
+   * @param failedNodeId 可选失败节点
+   * @param requestId 请求标识
+   */
+  constructor(
+    status: number,
+    message: string,
+    errorType?: string,
+    failedNodeId?: string,
+    requestId?: string,
+  ) {
+    super(message)
+    this.name = 'AgentRunResponseError'
+    this.status = status
+    this.errorType = errorType
+    this.failedNodeId = failedNodeId
+    this.requestId = requestId
+  }
+}
+
+/**
+ * 创建一条等待流式填充的助手消息。
+ *
+ * @param id 页面内稳定消息标识
+ * @return 助手消息
+ */
+export function createAssistantMessage(id: string): ChatMessage {
+  return {
+    id,
+    role: 'assistant',
+    content: '',
+    status: 'running',
+    citations: [],
+  }
+}
+
+/**
+ * 创建一次运行的界面投影。
+ *
+ * @return 初始运行投影
+ */
+export function createRunProjection(): RunProjection {
+  return {
+    status: 'idle',
+    steps: [],
+    citations: [],
+  }
+}
+
+/**
+ * 从服务端对象输出中提取可展示文本。
+ *
+ * @param value 服务端输出
+ * @return 文本；无可展示字段时返回空字符串
+ */
+export function extractOutputText(value: unknown): string {
+  if (typeof value === 'string' || typeof value === 'number') {
+    return String(value)
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return ''
+  }
+  const output = value as Record<string, unknown>
+  return extractOutputText(output.output ?? output.answer ?? output.text ?? output.content)
+}
+
+/**
+ * 生成引用去重键。
+ *
+ * @param citation 引用
+ * @return 稳定去重键
+ */
+export function citationKey(citation: ChatCitation): string {
+  if (citation.documentId && citation.chunkId && citation.indexVersion) {
+    return `${citation.documentId}:${citation.chunkId}:${citation.indexVersion}`
+  }
+  return `${citation.documentName}:${citation.position ?? ''}:${citation.headingPath ?? ''}`
+}
+
+/**
+ * 生成不同引用区域之间可互相定位的稳定元素标识。
+ *
+ * @param prefix 引用所在区域
+ * @param citation 引用信息
+ * @return DOM 元素标识
+ */
+export function citationElementId(prefix: string, citation: ChatCitation): string {
+  return `${prefix}-${encodeURIComponent(citationKey(citation))}`
+}
+
+/**
+ * 将 Markdown 转换为净化后的 HTML。
+ *
+ * @param markdown Markdown 文本
+ * @return 安全 HTML
+ */
+export function renderSafeMarkdown(markdown: string): string {
+  try {
+    const html = marked.parse(markdown, {
+      async: false,
+      breaks: true,
+      gfm: true,
+    })
+    return DOMPurify.sanitize(html, {
+      USE_PROFILES: { html: true },
+    })
+  } catch {
+    return DOMPurify.sanitize(markdown)
+  }
+}
+
+/**
+ * 将一个 SSE 事件归并到当前助手消息和运行投影。
+ *
+ * @param message 当前助手消息
+ * @param run 当前运行投影
+ * @param serverEvent SSE 事件
+ */
+export function mergeAgentRunEvent(
+  message: ChatMessage,
+  run: RunProjection,
+  serverEvent: DebugServerEvent,
+): void {
+  const { data } = serverEvent
+  const eventType = serverEvent.event === 'message'
+    ? text(data.eventType) || 'message'
+    : serverEvent.event
+
+  if (eventType === 'run_started') {
+    run.status = 'running'
+    run.runId = number(data.runId)
+    run.workflowVersion = number(data.workflowVersion)
+    message.runId = run.runId
+    return
+  }
+
+  if (eventType === 'node_started') {
+    const nodeId = text(data.nodeId)
+    const nodeType = text(data.nodeType)
+    if (nodeId) {
+      upsertRunStep(run, {
+        nodeId,
+        nodeType,
+        label: nodeLabel(nodeType),
+        status: 'running',
+      })
+    }
+    return
+  }
+
+  if (eventType === 'node_output') {
+    const nodeId = text(data.nodeId)
+    const nodeType = text(data.nodeType)
+    if (nodeId) {
+      upsertRunStep(run, {
+        nodeId,
+        nodeType,
+        label: nodeLabel(nodeType),
+        status: 'succeeded',
+        summary: outputSummary(data.outputSummary ?? data.output),
+        durationMs: number(data.durationMs),
+      })
+    }
+    return
+  }
+
+  if (eventType === 'text_delta') {
+    message.content += text(data.delta ?? data.text ?? data.content)
+    return
+  }
+
+  if (eventType === 'citation') {
+    const citationData = record(data.citation) ?? data
+    const documentName = text(citationData.documentName)
+    if (!documentName) {
+      return
+    }
+    const citation: ChatCitation = {
+      documentId: number(citationData.documentId),
+      documentName,
+      headingPath: optionalText(citationData.headingPath),
+      chunkId: scalar(citationData.chunkId),
+      position: scalar(citationData.position),
+      indexVersion: scalar(citationData.indexVersion),
+    }
+    addCitation(message.citations, citation)
+    addCitation(run.citations, citation)
+    return
+  }
+
+  if (eventType === 'node_failed') {
+    const nodeId = text(data.nodeId)
+    const nodeType = text(data.nodeType)
+    if (nodeId) {
+      run.failedNodeId = nodeId
+      upsertRunStep(run, {
+        nodeId,
+        nodeType,
+        label: nodeLabel(nodeType),
+        status: 'failed',
+        summary: optionalText(data.message),
+        durationMs: number(data.durationMs),
+      })
+    }
+    return
+  }
+
+  if (eventType === 'run_completed') {
+    message.content ||= extractOutputText(data.finalOutput ?? data.output)
+      || '本次运行没有返回内容'
+    message.status = 'completed'
+    run.status = 'completed'
+    run.durationMs = number(data.durationMs)
+    return
+  }
+
+  if (eventType === 'run_failed') {
+    const error = text(data.message ?? data.detail) || '本次回答失败，请重试'
+    message.status = 'failed'
+    message.error = error
+    message.requestId = optionalText(data.requestId)
+    run.status = 'failed'
+    run.error = error
+    run.errorType = optionalText(data.errorType)
+    run.failedNodeId = optionalText(data.failedNodeId) ?? run.failedNodeId
+    run.requestId = message.requestId
+    run.durationMs = number(data.durationMs)
+  }
+}
+
+/**
+ * 组合一个可复用的 SSE Agent 运行器。
+ *
+ * @return 运行状态、启动和停止方法
+ */
+export function useAgentRun() {
+  const isRunning = ref(false)
+  const run = reactive(createRunProjection())
+  let controller: AbortController | undefined
+
+  /**
+   * 启动一次 Agent SSE 运行。
+   *
+   * @param request 运行地址、请求体和待填充助手消息
+   */
+  async function start(request: AgentRunRequest): Promise<void> {
+    if (isRunning.value) {
+      return
+    }
+    resetRun(run)
+    request.assistantMessage.status = 'running'
+    request.assistantMessage.error = undefined
+    request.assistantMessage.requestId = undefined
+    isRunning.value = true
+    const activeController = new AbortController()
+    const handleUnauthorizedResponse = createUnauthorizedResponseHandler()
+    controller = activeController
+
+    try {
+      const response = await fetch(request.endpoint, {
+        method: 'POST',
+        credentials: request.credentials ?? 'include',
+        headers: {
+          Accept: 'text/event-stream',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(request.body),
+        signal: activeController.signal,
+      })
+      if (controller !== activeController) {
+        return
+      }
+      if (!response.ok) {
+        handleUnauthorizedResponse(response.status)
+        throw await responseError(response)
+      }
+      if (!response.body || !response.headers.get('content-type')?.includes('text/event-stream')) {
+        throw new Error('运行接口未返回事件流')
+      }
+
+      await consumeDebugEventStream(
+        response.body,
+        activeController.signal,
+        event => {
+          if (controller === activeController) {
+            mergeAgentRunEvent(request.assistantMessage, run, event)
+          }
+        },
+      )
+      if (controller !== activeController) {
+        return
+      }
+      if (activeController.signal.aborted) {
+        request.assistantMessage.status = 'stopped'
+        run.status = 'stopped'
+        return
+      }
+      if (!activeController.signal.aborted && request.assistantMessage.status === 'running') {
+        throw new Error('回答连接提前结束')
+      }
+    } catch (error) {
+      if (controller !== activeController) {
+        return
+      }
+      if (activeController.signal.aborted) {
+        request.assistantMessage.status = 'stopped'
+        run.status = 'stopped'
+      } else {
+        const message = error instanceof Error ? error.message : '本次回答失败，请重试'
+        const responseError = error instanceof AgentRunResponseError ? error : undefined
+        request.assistantMessage.status = 'failed'
+        request.assistantMessage.error = message
+        request.assistantMessage.requestId = responseError?.requestId
+        run.status = 'failed'
+        run.error = message
+        run.errorType = responseError?.errorType
+        run.failedNodeId = responseError?.failedNodeId
+        run.requestId = responseError?.requestId
+      }
+    } finally {
+      if (controller === activeController) {
+        controller = undefined
+        isRunning.value = false
+      }
+    }
+  }
+
+  /**
+   * 从持久化助手消息恢复运行投影；未提供消息时清空投影。
+   *
+   * @param message 最近一条持久化助手消息
+   */
+  function restore(message?: ChatMessage): void {
+    const activeController = controller
+    controller = undefined
+    activeController?.abort()
+    isRunning.value = false
+
+    const preserveCurrentRun = message?.runId !== undefined
+      && run.status === message.status
+      && run.runId === message.runId
+    if (!preserveCurrentRun) {
+      resetRun(run)
+    }
+    if (!message || (message.runId === undefined && !message.citations.length)) {
+      return
+    }
+    if (!preserveCurrentRun) {
+      run.status = message.status === 'running' ? 'stopped' : message.status
+      run.runId = message.runId
+      run.error = message.error
+      run.requestId = message.requestId
+    }
+    message.citations.forEach(citation => addCitation(run.citations, citation))
+  }
+
+  /**
+   * 停止当前流式运行。
+   */
+  function stop(): void {
+    controller?.abort()
+  }
+
+  return {
+    isRunning,
+    run,
+    restore,
+    start,
+    stop,
+  }
+}
+
+/**
+ * 将未知值转换为对象。
+ *
+ * @param value 未知值
+ * @return 普通对象
+ */
+function record(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : undefined
+}
+
+/**
+ * 将未知值转换为文本。
+ *
+ * @param value 未知值
+ * @return 文本
+ */
+function text(value: unknown): string {
+  return typeof value === 'string' || typeof value === 'number' ? String(value) : ''
+}
+
+/**
+ * 将可选未知值转换为文本。
+ *
+ * @param value 未知值
+ * @return 可选文本
+ */
+function optionalText(value: unknown): string | undefined {
+  return text(value) || undefined
+}
+
+/**
+ * 将未知值转换为数字。
+ *
+ * @param value 未知值
+ * @return 可选数字
+ */
+function number(value: unknown): number | undefined {
+  const parsed = typeof value === 'number' ? value : Number(value)
+  return Number.isFinite(parsed) ? parsed : undefined
+}
+
+/**
+ * 保留可展示的标量字段。
+ *
+ * @param value 未知值
+ * @return 字符串或数字
+ */
+function scalar(value: unknown): string | number | undefined {
+  return typeof value === 'string' || typeof value === 'number' ? value : undefined
+}
+
+/**
+ * 将节点类型转换为用户可理解的运行标签。
+ *
+ * @param nodeType 节点类型
+ * @return 运行标签
+ */
+function nodeLabel(nodeType: string): string {
+  return ({
+    START: '理解输入',
+    KNOWLEDGE: '检索知识',
+    LLM: '生成回答',
+    HTTP_TOOL: '调用工具',
+    CONDITION: '判断条件',
+    END: '整理回复',
+  }[nodeType] ?? nodeType) || '运行节点'
+}
+
+/**
+ * 将服务端脱敏摘要转换为短文本。
+ *
+ * @param value 脱敏摘要
+ * @return 摘要文本
+ */
+function outputSummary(value: unknown): string | undefined {
+  const direct = optionalText(value)
+  if (direct) {
+    return direct
+  }
+  const output = record(value)
+  if (!output) {
+    return undefined
+  }
+  if (output.summary) {
+    return text(output.summary)
+  }
+  if (typeof output.citationCount === 'number') {
+    return `命中 ${output.citationCount} 条引用`
+  }
+  return undefined
+}
+
+/**
+ * 新增未出现过的引用。
+ *
+ * @param citations 引用列表
+ * @param citation 待加入引用
+ */
+function addCitation(citations: ChatCitation[], citation: ChatCitation): void {
+  const key = citationKey(citation)
+  if (!citations.some(item => citationKey(item) === key)) {
+    citations.push(citation)
+  }
+}
+
+/**
+ * 按节点标识新增或更新运行步骤。
+ *
+ * @param run 运行投影
+ * @param step 节点步骤
+ */
+function upsertRunStep(run: RunProjection, step: RunStep): void {
+  const current = run.steps.find(item => item.nodeId === step.nodeId)
+  if (current) {
+    Object.assign(current, step)
+  } else {
+    run.steps.push(step)
+  }
+}
+
+/**
+ * 将运行投影恢复到初始状态。
+ *
+ * @param run 运行投影
+ */
+function resetRun(run: RunProjection): void {
+  Object.assign(run, {
+    ...createRunProjection(),
+    runId: undefined,
+    workflowVersion: undefined,
+    durationMs: undefined,
+    error: undefined,
+    errorType: undefined,
+    failedNodeId: undefined,
+    requestId: undefined,
+  })
+}
+
+/**
+ * 读取失败响应中的安全错误信息。
+ *
+ * @param response Fetch 响应
+ * @return 结构化运行接口异常
+ */
+async function responseError(response: Response): Promise<AgentRunResponseError> {
+  if (!response.headers.get('content-type')?.includes('json')) {
+    return new AgentRunResponseError(
+      response.status,
+      `运行请求失败（${response.status}）`,
+    )
+  }
+  const body = await response.json() as Record<string, unknown>
+  const message = text(body.detail ?? body.title) || `运行请求失败（${response.status}）`
+  return new AgentRunResponseError(
+    response.status,
+    message,
+    normalizedErrorType(body.errorType ?? body.type),
+    optionalText(body.failedNodeId),
+    optionalText(body.requestId),
+  )
+}
+
+/**
+ * 从 Problem Details 类型或运行错误类型中提取稳定末段。
+ *
+ * @param value 错误类型
+ * @return 稳定错误类型
+ */
+function normalizedErrorType(value: unknown): string | undefined {
+  const rawType = text(value)
+  return rawType.split(/[:/]/).filter(Boolean).at(-1) || undefined
+}

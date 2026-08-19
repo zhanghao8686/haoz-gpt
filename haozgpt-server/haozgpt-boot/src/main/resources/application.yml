@@ -1,6 +1,15 @@
 spring:
   application:
     name: haozgpt
+  datasource:
+    url: ${HAOZGPT_DB_URL:jdbc:postgresql://localhost:5432/haozgpt}
+    username: ${HAOZGPT_DB_USERNAME:haozgpt}
+    password: ${HAOZGPT_DB_PASSWORD:haozgpt}
+  flyway:
+    locations: classpath:db/migration
+    validate-migration-naming: true
+    placeholders:
+      vectorDimension: ${HAOZGPT_VECTOR_DIMENSION:1024}
 
 server:
   shutdown: graceful
@@ -14,6 +23,11 @@ management:
     health:
       probes:
         enabled: true
+      group:
+        liveness:
+          include: livenessState
+        readiness:
+          include: readinessState,db
 
 springdoc:
   api-docs:
@@ -25,10 +39,35 @@ springdoc:
 knife4j:
   enable: true
 
+haozgpt:
+  security:
+    master-key: ${HAOZGPT_MASTER_KEY:}
+    public-origin: ${HAOZGPT_PUBLIC_ORIGIN:http://localhost:5173}
+  system:
+    admin:
+      initialize: ${HAOZGPT_ADMIN_INITIALIZE:true}
+      username: ${HAOZGPT_ADMIN_USERNAME:}
+      password: ${HAOZGPT_ADMIN_PASSWORD:}
+  storage:
+    type: ${HAOZGPT_STORAGE_TYPE:MINIO}
+    endpoint: ${HAOZGPT_STORAGE_ENDPOINT:http://localhost:9000}
+    access-key: ${HAOZGPT_STORAGE_ACCESS_KEY:}
+    secret-key: ${HAOZGPT_STORAGE_SECRET_KEY:}
+    bucket: ${HAOZGPT_STORAGE_BUCKET:haozgpt-knowledge}
+  vector:
+    dimension: ${HAOZGPT_VECTOR_DIMENSION:1024}
+
 sa-token:
   token-name: HAOZGPT_SESSION
   timeout: 28800
   active-timeout: 1800
   is-concurrent: false
   is-share: false
+  is-read-body: false
+  is-read-header: false
+  is-read-cookie: true
   token-style: uuid
+  cookie:
+    http-only: true
+    same-site: Lax
+    secure: false

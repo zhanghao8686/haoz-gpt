@@ -10,4 +10,31 @@
         <relativePath>../pom.xml</relativePath>
     </parent>
     <artifactId>haozgpt-module-system</artifactId>
+
+    <dependencies>
+        <dependency>
+            <groupId>com.haozgpt</groupId>
+            <artifactId>haozgpt-component-web</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.haozgpt</groupId>
+            <artifactId>haozgpt-component-security</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.haozgpt</groupId>
+            <artifactId>haozgpt-component-ai</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.haozgpt</groupId>
+            <artifactId>haozgpt-component-biz-operate-log</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.haozgpt</groupId>
+            <artifactId>haozgpt-component-mybatis</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework</groupId>
+            <artifactId>spring-jdbc</artifactId>
+        </dependency>
+    </dependencies>
 </project>

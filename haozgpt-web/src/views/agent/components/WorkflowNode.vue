@@ -7,12 +7,17 @@ import {
   CircleStop,
   GitBranch,
   Globe,
-  MoreHorizontal,
   Play,
+  Trash2,
 } from '@lucide/vue'
-import type { WorkflowNodeData, WorkflowNodeKind } from '../../../stores/workflow'
+import {
+  useWorkflowStore,
+  type WorkflowNodeData,
+  type WorkflowNodeKind,
+} from '../../../stores/workflow'
 
 const props = defineProps<NodeProps<WorkflowNodeData>>()
+const workflowStore = useWorkflowStore()
 
 const nodeIcon = computed(() => {
   const icons: Record<WorkflowNodeKind, typeof Play> = {
@@ -28,6 +33,14 @@ const nodeIcon = computed(() => {
 
 const hasInput = computed(() => props.data.kind !== 'start')
 const hasOutput = computed(() => props.data.kind !== 'end')
+const canDelete = computed(() => !['start', 'end'].includes(props.data.kind))
+
+/**
+ * 删除当前普通节点及其关联连线。
+ */
+function deleteNode(): void {
+  workflowStore.removeNode(props.id)
+}
 </script>
 
 <template>
@@ -51,7 +64,17 @@ const hasOutput = computed(() => props.data.kind !== 'end')
         <strong>{{ data.title }}</strong>
         <small>{{ data.subtitle }}</small>
       </span>
-      <MoreHorizontal class="workflow-node__menu" :size="15" aria-hidden="true" />
+      <button
+        v-if="canDelete"
+        class="workflow-node__delete nodrag nopan"
+        type="button"
+        data-testid="delete-workflow-node"
+        :title="`删除 ${data.title}`"
+        :aria-label="`删除 ${data.title}`"
+        @click.stop="deleteNode"
+      >
+        <Trash2 :size="14" />
+      </button>
     </header>
 
     <div class="workflow-node__body">
@@ -94,7 +117,7 @@ const hasOutput = computed(() => props.data.kind !== 'end')
 .workflow-node--selected {
   border-color: var(--color-accent);
   box-shadow:
-    0 0 0 2px rgba(13, 139, 125, 0.13),
+    0 0 0 2px rgba(51, 112, 255, 0.13),
     0 8px 18px rgba(22, 66, 60, 0.1);
 }
 
@@ -112,8 +135,8 @@ const hasOutput = computed(() => props.data.kind !== 'end')
   flex: 0 0 auto;
   display: grid;
   place-items: center;
-  color: #0a7167;
-  background: #e6f5f1;
+  color: var(--color-accent-strong);
+  background: var(--color-accent-soft);
   border-radius: 5px;
 }
 
@@ -158,9 +181,25 @@ const hasOutput = computed(() => props.data.kind !== 'end')
   font-size: 9px;
 }
 
-.workflow-node__menu {
+.workflow-node__delete {
+  width: 24px;
+  height: 24px;
   flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  padding: 0;
   color: #8b9795;
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.workflow-node__delete:hover,
+.workflow-node__delete:focus-visible {
+  color: #b44242;
+  background: #fff0f0;
+  outline: none;
 }
 
 .workflow-node__body {
@@ -201,8 +240,8 @@ const hasOutput = computed(() => props.data.kind !== 'end')
 
 .workflow-node__value--variable {
   padding: 3px 5px;
-  color: #08786c;
-  background: #e6f5f1;
+  color: var(--color-accent-strong);
+  background: var(--color-accent-soft);
   border: 1px solid #ceeae4;
   border-radius: 4px;
   font-size: 8px;
