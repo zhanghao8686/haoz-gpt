@@ -47,9 +47,14 @@ class DatabaseMigrationTest {
             "knowledge_document",
             "knowledge_chunk",
             "knowledge_chunk_index",
+            "knowledge_qa_pair",
             "knowledge_job",
             "knowledge_index_version",
-            "vector_record");
+            "vector_record",
+            "knowledge_import_batch",
+            "knowledge_import_file",
+            "knowledge_import_preview_item",
+            "knowledge_import_job");
     private static final Set<String> AGENT_TABLES = Set.of(
             "agent_definition",
             "agent_draft_knowledge_base",
@@ -63,7 +68,8 @@ class DatabaseMigrationTest {
             "agent_publication",
             "agent_api_token",
             "agent_conversation",
-            "agent_message");
+            "agent_message",
+            "agent_conversation_draft");
 
     static {
         POSTGRES.start();
@@ -100,6 +106,7 @@ class DatabaseMigrationTest {
             assertDatabaseConstraints(connection);
             assertKnowledgeAndAgentIndexes(connection);
             assertPlatformExperienceMigration(connection);
+            assertConversationAgentKnowledgeMigration(connection);
             assertNoInitialBusinessData(connection);
         }
     }
@@ -307,7 +314,7 @@ class DatabaseMigrationTest {
                 ORDER BY installed_rank
                 """);
         assertThat(versions).containsExactly(
-                "1", "2", "3", "4", "5", "6", "7", "8", "9", "10");
+                "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11");
     }
 
     /**
@@ -472,11 +479,56 @@ class DatabaseMigrationTest {
                         "ck_agent_api_token_revocation",
                         "ck_agent_conversation_source",
                         "ck_agent_conversation_version",
+                        "ck_agent_conversation_scope",
                         "ck_agent_message_role",
                         "ck_agent_message_content",
+                        "ck_agent_definition_type",
+                        "ck_agent_conversation_draft_version",
+                        "ck_agent_conversation_draft_questions_array",
+                        "ck_agent_conversation_draft_retrieval_mode",
+                        "ck_agent_conversation_draft_relevance",
+                        "ck_agent_conversation_draft_citation_budget",
                         "ck_knowledge_base_embedding_rebuild_status",
                         "ck_knowledge_base_embedding_rebuild_state",
-                        "ck_knowledge_job_target_model");
+                        "ck_knowledge_job_target_model",
+                        "ck_knowledge_document_processing_mode",
+                        "ck_knowledge_document_chunk_strategy",
+                        "ck_knowledge_document_processing_parameters_object",
+                        "ck_knowledge_document_qa_pair_count",
+                        "ck_knowledge_chunk_page_number",
+                        "ck_knowledge_qa_pair_index_version",
+                        "ck_knowledge_qa_pair_position",
+                        "ck_knowledge_qa_pair_content",
+                        "ck_knowledge_chunk_index_type",
+                        "ck_knowledge_chunk_index_qa_relation",
+                        "ck_knowledge_import_batch_status",
+                        "ck_knowledge_import_batch_mode",
+                        "ck_knowledge_import_batch_strategy",
+                        "ck_knowledge_import_batch_qa_model",
+                        "ck_knowledge_import_batch_parameters_object",
+                        "ck_knowledge_import_batch_generation",
+                        "ck_knowledge_import_batch_target_version",
+                        "ck_knowledge_import_file_storage_type",
+                        "ck_knowledge_import_file_order",
+                        "ck_knowledge_import_file_size",
+                        "ck_knowledge_import_file_validation_status",
+                        "ck_knowledge_import_file_preview_status",
+                        "ck_knowledge_import_file_generation",
+                        "ck_knowledge_import_file_counts",
+                        "ck_knowledge_import_preview_generation",
+                        "ck_knowledge_import_preview_item_type",
+                        "ck_knowledge_import_preview_item_number",
+                        "ck_knowledge_import_preview_source_chunk_number",
+                        "ck_knowledge_import_preview_page_number",
+                        "ck_knowledge_import_preview_token_count",
+                        "ck_knowledge_import_preview_validation_status",
+                        "ck_knowledge_import_preview_content",
+                        "ck_knowledge_import_job_generation",
+                        "ck_knowledge_import_job_type",
+                        "ck_knowledge_import_job_status",
+                        "ck_knowledge_import_job_stage",
+                        "ck_knowledge_import_job_attempt_count",
+                        "ck_knowledge_import_job_type_file");
         assertThat(allCheckConstraints.get("ck_knowledge_index_version_dimension"))
                 .contains("vector_dimension = 1024");
         assertThat(allCheckConstraints.get("ck_agent_tool_response_limit"))
@@ -510,7 +562,23 @@ class DatabaseMigrationTest {
                         "uk_agent_publication_current",
                         "uk_agent_publication_version",
                         "uk_agent_api_token_digest",
-                        "idx_agent_message_conversation_created");
+                        "idx_agent_message_conversation_created",
+                        "idx_agent_definition_type_status",
+                        "idx_agent_conversation_debug_owner",
+                        "idx_agent_run_conversation_status",
+                        "idx_knowledge_qa_pair_document_version",
+                        "uk_knowledge_chunk_index_chunk_type",
+                        "uk_knowledge_chunk_index_qa_type",
+                        "idx_knowledge_chunk_index_qa_pair",
+                        "uk_knowledge_import_batch_confirm_key",
+                        "idx_knowledge_import_batch_owner_updated",
+                        "idx_knowledge_import_batch_base_status",
+                        "idx_knowledge_document_import_batch",
+                        "idx_knowledge_import_file_batch_order",
+                        "idx_knowledge_import_preview_page",
+                        "uk_knowledge_import_job_preview",
+                        "uk_knowledge_import_job_confirm",
+                        "idx_knowledge_import_job_claim");
         assertThat(indexes.get("idx_knowledge_chunk_index_trgm"))
                 .contains("USING gist", "gist_trgm_ops");
         assertThat(indexes.get("idx_vector_record_embedding_hnsw"))
@@ -615,6 +683,96 @@ class DatabaseMigrationTest {
                 """);
         assertThat(objectComments).hasSize(8);
         assertThat(objectComments.values()).allMatch(this::containsChinese);
+    }
+
+    /**
+     * 验证 V11 的 Agent 类型、对话草稿、知识处理快照和导入暂存结构已经迁移。
+     *
+     * @param connection 数据库连接
+     */
+    private void assertConversationAgentKnowledgeMigration(Connection connection)
+            throws SQLException {
+        Map<String, String> columns = queryPairs(
+                connection,
+                """
+                SELECT table_name || '.' || column_name,
+                       data_type || '|' || is_nullable || '|' || COALESCE(column_default, '')
+                FROM information_schema.columns
+                WHERE table_schema = 'public'
+                  AND (table_name, column_name) IN (
+                      ('agent_definition', 'agent_type'),
+                      ('agent_conversation', 'conversation_scope'),
+                      ('agent_run', 'conversation_id'),
+                      ('agent_conversation_draft', 'version'),
+                      ('knowledge_document', 'processing_mode'),
+                      ('knowledge_document', 'chunk_strategy'),
+                      ('knowledge_document', 'processing_parameters'),
+                      ('knowledge_document', 'import_batch_id'),
+                      ('knowledge_document', 'qa_pair_count'),
+                      ('knowledge_chunk', 'page_number'),
+                      ('knowledge_chunk_index', 'qa_pair_id'),
+                      ('knowledge_import_batch', 'preview_generation'),
+                      ('knowledge_import_file', 'content_hash'),
+                      ('knowledge_import_preview_item', 'source_chunk_number'),
+                      ('knowledge_import_job', 'attempt_count')
+                  )
+                """);
+        assertThat(columns).containsKeys(
+                "agent_definition.agent_type",
+                "agent_conversation.conversation_scope",
+                "agent_run.conversation_id",
+                "agent_conversation_draft.version",
+                "knowledge_document.processing_mode",
+                "knowledge_document.chunk_strategy",
+                "knowledge_document.processing_parameters",
+                "knowledge_document.import_batch_id",
+                "knowledge_document.qa_pair_count",
+                "knowledge_chunk.page_number",
+                "knowledge_chunk_index.qa_pair_id",
+                "knowledge_import_batch.preview_generation",
+                "knowledge_import_file.content_hash",
+                "knowledge_import_preview_item.source_chunk_number",
+                "knowledge_import_job.attempt_count");
+        assertThat(columns.get("agent_definition.agent_type"))
+                .startsWith("character varying|NO|")
+                .contains("WORKFLOW");
+        assertThat(columns.get("knowledge_document.processing_parameters"))
+                .startsWith("jsonb|NO|")
+                .contains("'{}'::jsonb");
+        assertThat(columns.get("knowledge_document.qa_pair_count"))
+                .startsWith("integer|NO|")
+                .contains("0");
+
+        Map<String, String> foreignKeys = queryAllConstraintDefinitions(connection, "f");
+        assertThat(foreignKeys)
+                .containsKeys(
+                        "fk_agent_run_conversation",
+                        "fk_knowledge_document_import_batch",
+                        "fk_knowledge_qa_pair_document",
+                        "fk_knowledge_qa_pair_source_chunk",
+                        "fk_knowledge_qa_pair_model",
+                        "fk_knowledge_chunk_index_qa_pair",
+                        "fk_knowledge_import_batch_base",
+                        "fk_knowledge_import_batch_user",
+                        "fk_knowledge_import_batch_qa_model",
+                        "fk_knowledge_import_file_batch",
+                        "fk_knowledge_import_file_document",
+                        "fk_knowledge_import_preview_batch",
+                        "fk_knowledge_import_preview_file",
+                        "fk_knowledge_import_job_batch",
+                        "fk_knowledge_import_job_file");
+        assertThat(foreignKeys.get("fk_agent_run_conversation"))
+                .contains("conversation_id", "agent_conversation", "ON DELETE SET NULL");
+        assertThat(foreignKeys.get("fk_knowledge_document_import_batch"))
+                .contains("import_batch_id", "knowledge_import_batch", "ON DELETE SET NULL");
+
+        Map<String, String> checks = queryAllConstraintDefinitions(connection, "c");
+        assertThat(checks.get("ck_agent_conversation_scope"))
+                .contains("DEBUG", "PORTAL", "PUBLIC", "OPEN_API");
+        assertThat(checks.get("ck_knowledge_chunk_index_qa_relation"))
+                .contains("QUESTION", "ANSWER", "qa_pair_id");
+        assertThat(checks.get("ck_knowledge_import_job_type_file"))
+                .contains("PREVIEW", "CONFIRM_BUILD", "file_id");
     }
 
     /**

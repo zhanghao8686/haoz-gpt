@@ -11,6 +11,7 @@ import com.haozgpt.ai.core.model.ModelClientConfig;
 import com.haozgpt.ai.core.model.ProviderType;
 import com.haozgpt.ai.core.port.EmbeddingModelClient;
 import com.haozgpt.module.knowledge.service.KnowledgeJobWorker;
+import com.haozgpt.module.knowledge.service.KnowledgeImportJobWorker;
 import com.haozgpt.storage.core.exception.ObjectStorageErrorCode;
 import com.haozgpt.storage.core.exception.ObjectStorageException;
 import com.haozgpt.storage.core.model.StorageType;
@@ -58,6 +59,8 @@ import tools.jackson.databind.ObjectMapper;
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = {
             "haozgpt.knowledge.worker.initial-delay=3600000",
+            "haozgpt.knowledge.import-worker.initial-delay=3600000",
+            "haozgpt.knowledge.import-cleanup.initial-delay=3600000",
             "haozgpt.storage.access-key=test-access-key",
             "haozgpt.storage.secret-key=test-secret-key"
         })
@@ -89,6 +92,9 @@ class KnowledgeAdminIntegrationTest {
 
     @Autowired
     private KnowledgeJobWorker knowledgeJobWorker;
+
+    @Autowired
+    private KnowledgeImportJobWorker knowledgeImportJobWorker;
 
     private final HttpClient httpClient = HttpClient.newBuilder()
             .cookieHandler(new CookieManager(null, CookiePolicy.ACCEPT_ALL))
@@ -421,6 +427,178 @@ class KnowledgeAdminIntegrationTest {
     }
 
     /**
+     * 验证知识导入批次可以完成暂存、参数保存、异步预览和稳定错误契约。
+     */
+    @Test
+    void managesKnowledgeImportPreviewAndStableProblems() throws Exception {
+        assertThat(sendJson(
+                        "POST",
+                        "/api/admin/v1/auth/login",
+                        """
+                        {"username":"admin","password":"Strong-password-2026"}
+                        """)
+                        .statusCode())
+                .isEqualTo(200);
+        long embeddingModelId = createEmbeddingModel("导入预览");
+        long knowledgeBaseId = jsonLong(sendJson(
+                        "POST",
+                        "/api/admin/v1/knowledge-bases",
+                        """
+                        {
+                          "name":"导入预览知识库",
+                          "description":"验证四步导入预览",
+                          "embeddingModelConfigId":%d
+                        }
+                        """
+                                .formatted(embeddingModelId))
+                        .body(), "id");
+
+        HttpResponse<String> createdBatch = sendJson(
+                "POST",
+                "/api/admin/v1/knowledge-bases/" + knowledgeBaseId + "/import-batches",
+                null);
+        assertThat(createdBatch.statusCode()).isEqualTo(201);
+        long batchId = jsonLong(createdBatch.body(), "id");
+
+        HttpResponse<String> uploaded = sendMultipart(
+                "/api/admin/v1/knowledge-import-batches/" + batchId + "/files",
+                "files",
+                "guide.md",
+                "text/markdown",
+                "# 产品\n\n支持四步导入。".getBytes(StandardCharsets.UTF_8));
+        assertThat(uploaded.statusCode()).isEqualTo(200);
+        assertThat(uploaded.body())
+                .contains("guide.md")
+                .contains("\"validationStatus\":\"VALID\"")
+                .doesNotContain("objectKey", "bucket");
+
+        HttpResponse<String> configured = sendJson(
+                "PUT",
+                "/api/admin/v1/knowledge-import-batches/" + batchId + "/parameters",
+                """
+                {
+                  "processingMode":"CHUNK",
+                  "chunkStrategy":"PARAGRAPH",
+                  "maxTokens":800,
+                  "overlapTokens":80,
+                  "delimiterText":null,
+                  "qaModelConfigId":null
+                }
+                """);
+        assertThat(configured.statusCode()).isEqualTo(200);
+        assertThat(configured.body())
+                .contains("\"status\":\"CONFIGURED\"")
+                .contains("\"previewGeneration\":1");
+
+        HttpResponse<String> previewStarted = sendJson(
+                "POST",
+                "/api/admin/v1/knowledge-import-batches/" + batchId + "/preview",
+                null);
+        assertThat(previewStarted.statusCode()).isEqualTo(200);
+        assertThat(previewStarted.body()).contains("\"status\":\"PREVIEWING\"");
+
+        knowledgeImportJobWorker.processNext();
+        HttpResponse<String> preview = sendJson(
+                "GET",
+                "/api/admin/v1/knowledge-import-batches/" + batchId
+                        + "/preview?page=1&size=20",
+                null);
+        assertThat(preview.statusCode()).isEqualTo(200);
+        assertThat(preview.body())
+                .contains("\"batchStatus\":\"READY\"")
+                .contains("\"itemType\":\"CHUNK\"")
+                .contains("\"sourceChunkNumber\":1")
+                .contains("\"headingPath\":\"产品\"")
+                .contains("\"content\":\"支持四步导入。\"");
+
+        String idempotencyKey = "11111111-1111-4111-8111-111111111111";
+        HttpResponse<String> confirmed = sendJson(
+                "POST",
+                "/api/admin/v1/knowledge-import-batches/" + batchId + "/confirm",
+                null,
+                Map.of("Idempotency-Key", idempotencyKey));
+        assertThat(confirmed.statusCode()).isEqualTo(200);
+        assertThat(confirmed.body())
+                .contains("\"status\":\"CONFIRMED\"")
+                .contains("\"targetIndexVersion\":1");
+        HttpResponse<String> repeatedConfirmation = sendJson(
+                "POST",
+                "/api/admin/v1/knowledge-import-batches/" + batchId + "/confirm",
+                null,
+                Map.of("Idempotency-Key", idempotencyKey));
+        assertThat(repeatedConfirmation.statusCode()).isEqualTo(200);
+        assertThat(repeatedConfirmation.body()).isEqualTo(confirmed.body());
+        try (Connection connection = dataSource.getConnection();
+                Statement statement = connection.createStatement()) {
+            assertThat(singleLong(
+                    statement,
+                    "SELECT COUNT(*) FROM knowledge_document WHERE import_batch_id = " + batchId))
+                    .isEqualTo(1L);
+        }
+
+        knowledgeImportJobWorker.processNext();
+        HttpResponse<String> importedDocuments = sendJson(
+                "GET",
+                "/api/admin/v1/knowledge-bases/" + knowledgeBaseId + "/documents",
+                null);
+        assertThat(importedDocuments.statusCode()).isEqualTo(200);
+        assertThat(importedDocuments.body())
+                .contains("\"processingStatus\":\"AVAILABLE\"")
+                .contains("\"processingMode\":\"CHUNK\"")
+                .contains("\"chunkStrategy\":\"PARAGRAPH\"")
+                .contains("\"chunkCount\":1")
+                .contains("\"qaPairCount\":0")
+                .contains("\"activeIndexVersion\":1");
+        HttpResponse<String> importedRetrieval = sendJson(
+                "POST",
+                "/api/admin/v1/knowledge-search",
+                """
+                {
+                  "knowledgeBaseIds":[%d],
+                  "query":"四步导入",
+                  "mode":"HYBRID",
+                  "citationTokenBudget":3000
+                }
+                """
+                        .formatted(knowledgeBaseId));
+        assertThat(importedRetrieval.statusCode()).isEqualTo(200);
+        assertThat(importedRetrieval.body())
+                .contains("\"insufficient\":false")
+                .contains("\"documentName\":\"guide.md\"")
+                .contains("\"headingPath\":\"产品\"");
+
+        long expiredBatchId = jsonLong(sendJson(
+                        "POST",
+                        "/api/admin/v1/knowledge-bases/" + knowledgeBaseId + "/import-batches",
+                        null)
+                        .body(), "id");
+        expireImportBatch(expiredBatchId);
+        HttpResponse<String> expired = sendJson(
+                "DELETE",
+                "/api/admin/v1/knowledge-import-batches/" + expiredBatchId,
+                null);
+        assertThat(expired.statusCode()).isEqualTo(409);
+        assertThat(expired.body())
+                .contains("\"type\":\"urn:haozgpt:problem:knowledge-import-expired\"")
+                .contains("requestId");
+
+        long stateConflictBatchId = jsonLong(sendJson(
+                        "POST",
+                        "/api/admin/v1/knowledge-bases/" + knowledgeBaseId + "/import-batches",
+                        null)
+                        .body(), "id");
+        updateImportBatchStatus(stateConflictBatchId, "ABANDONED");
+        HttpResponse<String> stateConflict = sendJson(
+                "POST",
+                "/api/admin/v1/knowledge-import-batches/" + stateConflictBatchId + "/preview",
+                null);
+        assertThat(stateConflict.statusCode()).isEqualTo(409);
+        assertThat(stateConflict.body())
+                .contains("\"type\":\"urn:haozgpt:problem:knowledge-import-state-conflict\"")
+                .contains("requestId");
+    }
+
+    /**
      * 验证数据库只登记隔离对象键，并创建可恢复处理任务。
      *
      * @param knowledgeBaseId 知识库主键
@@ -581,6 +759,40 @@ class KnowledgeAdminIntegrationTest {
     }
 
     /**
+     * 将导入批次调整为已经过期。
+     *
+     * @param batchId 批次主键
+     */
+    private void expireImportBatch(long batchId) throws Exception {
+        try (Connection connection = dataSource.getConnection();
+                Statement statement = connection.createStatement()) {
+            statement.executeUpdate(
+                    """
+                    UPDATE knowledge_import_batch
+                    SET expires_at = CURRENT_TIMESTAMP - INTERVAL '1 minute'
+                    WHERE id = %d
+                    """
+                            .formatted(batchId));
+        }
+    }
+
+    /**
+     * 更新导入批次状态以验证状态冲突契约。
+     *
+     * @param batchId 批次主键
+     * @param status 目标状态
+     */
+    private void updateImportBatchStatus(long batchId, String status) throws Exception {
+        try (Connection connection = dataSource.getConnection();
+                var statement = connection.prepareStatement(
+                        "UPDATE knowledge_import_batch SET status = ? WHERE id = ?")) {
+            statement.setString(1, status);
+            statement.setLong(2, batchId);
+            statement.executeUpdate();
+        }
+    }
+
+    /**
      * 执行只返回一行文本的测试查询。
      *
      * @param statement JDBC 语句
@@ -618,6 +830,24 @@ class KnowledgeAdminIntegrationTest {
      */
     private HttpResponse<String> sendJson(String method, String path, String body)
             throws Exception {
+        return sendJson(method, path, body, Map.of());
+    }
+
+    /**
+     * 发送携带管理员 Cookie、可信来源和附加请求头的 JSON 请求。
+     *
+     * @param method HTTP 方法
+     * @param path 请求路径
+     * @param body 可选 JSON 请求体
+     * @param headers 附加请求头
+     * @return HTTP 响应
+     */
+    private HttpResponse<String> sendJson(
+            String method,
+            String path,
+            String body,
+            Map<String, String> headers)
+            throws Exception {
         HttpRequest.Builder requestBuilder = HttpRequest.newBuilder()
                 .uri(URI.create("http://127.0.0.1:" + serverPort + path));
         if (body != null) {
@@ -626,6 +856,7 @@ class KnowledgeAdminIntegrationTest {
         if (!"GET".equals(method)) {
             requestBuilder.header(HttpHeaders.ORIGIN, PUBLIC_ORIGIN);
         }
+        headers.forEach(requestBuilder::header);
         HttpRequest.BodyPublisher publisher = body == null
                 ? HttpRequest.BodyPublishers.noBody()
                 : HttpRequest.BodyPublishers.ofString(body);
@@ -648,10 +879,29 @@ class KnowledgeAdminIntegrationTest {
             String fileName,
             String contentType,
             byte[] content) throws Exception {
+        return sendMultipart(path, "file", fileName, contentType, content);
+    }
+
+    /**
+     * 发送只包含一个指定名称文件字段的 multipart 请求。
+     *
+     * @param path 请求路径
+     * @param fieldName 文件字段名
+     * @param fileName 文件名
+     * @param contentType 内容类型
+     * @param content 文件内容
+     * @return HTTP 响应
+     */
+    private HttpResponse<String> sendMultipart(
+            String path,
+            String fieldName,
+            String fileName,
+            String contentType,
+            byte[] content) throws Exception {
         String boundary = "haozgpt-test-boundary";
         ByteArrayOutputStream body = new ByteArrayOutputStream();
         body.write(("--" + boundary + "\r\n").getBytes(StandardCharsets.UTF_8));
-        body.write(("Content-Disposition: form-data; name=\"file\"; filename=\""
+        body.write(("Content-Disposition: form-data; name=\"" + fieldName + "\"; filename=\""
                         + fileName
                         + "\"\r\n")
                 .getBytes(StandardCharsets.UTF_8));

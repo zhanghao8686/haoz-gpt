@@ -14,6 +14,8 @@ import static org.mockito.Mockito.when;
 import com.haozgpt.module.knowledge.document.Cl100kTokenCounter;
 import com.haozgpt.module.knowledge.document.DocumentChunk;
 import com.haozgpt.module.knowledge.document.DocumentTextExtractor;
+import com.haozgpt.module.knowledge.document.ParsedBlock;
+import com.haozgpt.module.knowledge.document.ParsedDocument;
 import com.haozgpt.module.knowledge.document.StructuredDocumentChunker;
 import com.haozgpt.module.knowledge.repository.KnowledgeJobRepository.KnowledgeJob;
 import com.haozgpt.module.knowledge.repository.KnowledgeRepository;
@@ -93,6 +95,75 @@ class KnowledgeDocumentProcessorTest {
                 eq(job),
                 any());
         verify(indexService).activate(7L, 3L, job);
+    }
+
+    /**
+     * 验证 PDF 页码标记会作为分片来源路径保存。
+     */
+    @Test
+    void keepsPdfPageAsChunkHeadingPath() {
+        KnowledgeJob job = new KnowledgeJob(
+                9L,
+                41L,
+                "PROCESS_DOCUMENT",
+                "RUNNING",
+                "PARSING",
+                3L,
+                1,
+                Instant.now(),
+                Instant.now().plusSeconds(300),
+                "worker-a",
+                null,
+                null);
+        DocumentRecord document = new DocumentRecord(
+                41L,
+                7L,
+                "manual.pdf",
+                "MINIO",
+                "knowledge",
+                "knowledge/7/41/object",
+                "application/pdf",
+                32L,
+                "hash",
+                "PENDING",
+                null,
+                null,
+                null);
+        DocumentTextExtractor textExtractor = mock(DocumentTextExtractor.class);
+        KnowledgeDocumentProcessor pdfProcessor = new KnowledgeDocumentProcessor(
+                repository,
+                objectStorage,
+                textExtractor,
+                new StructuredDocumentChunker(new Cl100kTokenCounter()),
+                indexService);
+        when(repository.findDocument(41L)).thenReturn(document);
+        when(objectStorage.open("knowledge", "knowledge/7/41/object"))
+                .thenReturn(new ByteArrayInputStream(new byte[] {1}));
+        when(textExtractor.extract(
+                        eq("manual.pdf"),
+                        eq("application/pdf"),
+                        any()))
+                .thenReturn(new ParsedDocument(java.util.List.of(new ParsedBlock(
+                        "第一页正文",
+                        "",
+                        1,
+                        com.haozgpt.module.knowledge.document.BlockType.PAGE))));
+
+        pdfProcessor.process(job, () -> true);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<java.util.List<DocumentChunk>> chunks =
+                ArgumentCaptor.forClass(java.util.List.class);
+        verify(repository).replaceChunks(
+                eq(job),
+                eq(41L),
+                eq(3L),
+                chunks.capture());
+        assertThat(chunks.getValue()).singleElement()
+                .satisfies(chunk -> {
+                    assertThat(chunk.headingPath()).isEmpty();
+                    assertThat(chunk.pageNumber()).isEqualTo(1);
+                });
     }
 
     /**

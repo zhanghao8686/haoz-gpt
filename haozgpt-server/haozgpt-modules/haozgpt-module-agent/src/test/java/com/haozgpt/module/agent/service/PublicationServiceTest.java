@@ -11,9 +11,11 @@ import static org.mockito.Mockito.when;
 import com.haozgpt.module.agent.repository.PublicationRepository;
 import com.haozgpt.module.agent.repository.PublicationRepository.ApiTokenRecord;
 import com.haozgpt.module.agent.repository.PublicationRepository.PublicationRecord;
+import com.haozgpt.module.agent.service.AgentExecutionSnapshot.ConversationExperience;
 import com.haozgpt.operatelog.core.OperateLogRecorder;
 import com.haozgpt.web.error.HaozGptProblemException;
 import java.time.Instant;
+import java.util.List;
 import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -93,6 +95,112 @@ class PublicationServiceTest {
                 .contains("\"skillPrompt\":\"技能提示词\"")
                 .contains("\"knowledgeBaseIds\":[11]")
                 .contains("\"toolIds\":[21]");
+    }
+
+    /**
+     * 验证对话 Agent 发布视图返回类型、开场白、预设问题和草稿版本。
+     */
+    @Test
+    void exposesConversationExperienceFromPublishedSnapshot() {
+        AgentExecutionSnapshot snapshot = new AgentExecutionSnapshot(
+                3L,
+                "客服助手",
+                "回答产品问题",
+                7L,
+                "回答问题",
+                5L,
+                1,
+                objectMapper.readTree(
+                        """
+                        {
+                          "schemaVersion":1,
+                          "nodes":[
+                            {"id":"start","type":"START","config":{}},
+                            {"id":"end","type":"END","config":{}}
+                          ],
+                          "edges":[
+                            {"id":"e1","sourceNodeId":"start","targetNodeId":"end"}
+                          ]
+                        }
+                        """),
+                "",
+                Set.of(),
+                Set.of(),
+                "CONVERSATION",
+                5L,
+                new ConversationExperience("你好", List.of("如何退款？")));
+        when(agentDraftService.prepareDraftRun(3L)).thenReturn(snapshot);
+        when(repository.nextVersionNo(3L)).thenReturn(1L);
+        when(repository.createPublication(
+                        org.mockito.ArgumentMatchers.eq(3L),
+                        org.mockito.ArgumentMatchers.eq(1L),
+                        org.mockito.ArgumentMatchers.eq(5L),
+                        org.mockito.ArgumentMatchers.eq(1),
+                        anyString()))
+                .thenAnswer(invocation -> new PublicationRecord(
+                        9L,
+                        3L,
+                        1L,
+                        5L,
+                        1,
+                        invocation.getArgument(4),
+                        "PUBLISHED",
+                        Instant.parse("2026-08-19T08:00:00Z")));
+
+        var published = service.publish(3L);
+
+        assertThat(published.agentType()).isEqualTo("CONVERSATION");
+        assertThat(published.openingMessage()).isEqualTo("你好");
+        assertThat(published.suggestedQuestions()).containsExactly("如何退款？");
+        assertThat(published.draftVersion()).isEqualTo(5L);
+    }
+
+    /**
+     * 验证旧发布快照缺少类型字段时仍按工作流 Agent 读取。
+     */
+    @Test
+    void readsLegacySnapshotAsWorkflowAgent() {
+        String legacySnapshot =
+                """
+                {
+                  "agentId":3,
+                  "agentName":"旧工作流",
+                  "description":null,
+                  "modelConfigId":7,
+                  "systemPrompt":"回答问题",
+                  "workflowVersion":4,
+                  "schemaVersion":1,
+                  "workflow":{
+                    "schemaVersion":1,
+                    "nodes":[
+                      {"id":"start","type":"START","config":{}},
+                      {"id":"end","type":"END","config":{}}
+                    ],
+                    "edges":[
+                      {"id":"e1","sourceNodeId":"start","targetNodeId":"end"}
+                    ]
+                  },
+                  "skillPrompt":"",
+                  "knowledgeBaseIds":[],
+                  "toolIds":[]
+                }
+                """;
+        when(repository.findCurrentPublication(3L))
+                .thenReturn(java.util.Optional.of(new PublicationRecord(
+                        9L,
+                        3L,
+                        1L,
+                        4L,
+                        1,
+                        legacySnapshot,
+                        "PUBLISHED",
+                        Instant.parse("2026-08-19T08:00:00Z"))));
+
+        var published = service.getCurrentPublication(3L);
+
+        assertThat(published.agentType()).isEqualTo("WORKFLOW");
+        assertThat(published.draftVersion()).isEqualTo(4L);
+        assertThat(published.suggestedQuestions()).isEmpty();
     }
 
     /**

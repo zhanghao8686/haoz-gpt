@@ -47,6 +47,7 @@ describe('Agent 基础配置页面', () => {
       id: 7,
       name: '客服助手',
       status: 'DRAFT',
+      agentType: 'WORKFLOW',
       modelConfigId: 11,
       systemPrompt: '可靠回答',
       draftVersion: 4,

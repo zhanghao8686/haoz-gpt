@@ -132,12 +132,17 @@ public class PortalConversationService {
                 .stream()
                 .map(this::toMessageView)
                 .toList();
+        PublishedExecution publication = publicationService.resolvePublishedRun(
+                conversation.agentId(),
+                conversation.publicationVersion());
         return new PortalConversationDetail(
                 conversation.id(),
                 conversation.title(),
                 conversation.agentId(),
                 conversation.agentName(),
                 conversation.publicationVersion(),
+                publication.snapshot().conversationExperience().openingMessage(),
+                publication.snapshot().conversationExperience().suggestedQuestions(),
                 conversation.sessionId(),
                 conversation.createdAt(),
                 conversation.updatedAt(),
@@ -366,6 +371,8 @@ public class PortalConversationService {
             long agentId,
             String agentName,
             long publicationVersion,
+            String openingMessage,
+            List<String> suggestedQuestions,
             String sessionId,
             OffsetDateTime createdAt,
             OffsetDateTime updatedAt,

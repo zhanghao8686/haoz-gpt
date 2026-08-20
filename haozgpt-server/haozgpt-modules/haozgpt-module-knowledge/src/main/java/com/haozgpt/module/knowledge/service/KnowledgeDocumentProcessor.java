@@ -2,6 +2,7 @@ package com.haozgpt.module.knowledge.service;
 
 import com.haozgpt.module.knowledge.document.DocumentParsingException;
 import com.haozgpt.module.knowledge.document.DocumentTextExtractor;
+import com.haozgpt.module.knowledge.document.ParsedDocument;
 import com.haozgpt.module.knowledge.document.StructuredDocumentChunker;
 import com.haozgpt.module.knowledge.repository.KnowledgeJobRepository.KnowledgeJob;
 import com.haozgpt.module.knowledge.repository.KnowledgeRepository;
@@ -74,10 +75,10 @@ public class KnowledgeDocumentProcessor {
         String stage = "PARSING";
         try {
             repository.updateDocumentStatus(job, document.id(), "PARSING");
-            String text;
+            ParsedDocument parsedDocument;
             try (InputStream inputStream =
                     objectStorage.open(document.bucket(), document.objectKey())) {
-                text = textExtractor.extract(
+                parsedDocument = textExtractor.extract(
                         document.fileName(),
                         document.contentType(),
                         inputStream);
@@ -87,7 +88,7 @@ public class KnowledgeDocumentProcessor {
                 return;
             }
             repository.updateDocumentStatus(job, document.id(), "CHUNKING");
-            var chunks = chunker.chunk(text, document.fileName().toLowerCase().endsWith(".md"));
+            var chunks = chunker.chunk(parsedDocument);
             if (chunks.isEmpty()) {
                 throw new DocumentParsingException(
                         new IllegalArgumentException("document has no extractable text"));

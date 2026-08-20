@@ -73,12 +73,12 @@ public final class WorkflowExecutor {
             }
             ensureConnected(disconnected, node.id());
             Instant startedAt = Instant.now();
-            eventConsumer.accept(WorkflowEvent.started(node, startedAt));
             NodeContext context = new NodeContext(
                     node.id(),
                     node.type(),
                     node.config().deepCopy(),
                     Map.copyOf(outputs));
+            eventConsumer.accept(WorkflowEvent.started(node, startedAt, context));
             try {
                 AtomicInteger streamedBytes = new AtomicInteger();
                 NodeResult result = runNode(
@@ -467,7 +467,8 @@ public final class WorkflowExecutor {
             JsonNode citation,
             String errorType,
             String message,
-            Long durationMs) {
+            Long durationMs,
+            NodeContext context) {
 
         /**
          * 创建节点开始事件。
@@ -476,7 +477,10 @@ public final class WorkflowExecutor {
          * @param startedAt 开始时间
          * @return 节点开始事件
          */
-        private static WorkflowEvent started(Node node, Instant startedAt) {
+        private static WorkflowEvent started(
+                Node node,
+                Instant startedAt,
+                NodeContext context) {
             return new WorkflowEvent(
                     "node_started",
                     node.id(),
@@ -487,7 +491,8 @@ public final class WorkflowExecutor {
                     null,
                     null,
                     null,
-                    null);
+                    null,
+                    context);
         }
 
         /**
@@ -509,7 +514,8 @@ public final class WorkflowExecutor {
                     null,
                     null,
                     null,
-                    durationMs);
+                    durationMs,
+                    null);
         }
 
         /**
@@ -527,6 +533,7 @@ public final class WorkflowExecutor {
                     null,
                     null,
                     delta,
+                    null,
                     null,
                     null,
                     null,
@@ -549,6 +556,7 @@ public final class WorkflowExecutor {
                     null,
                     null,
                     citation,
+                    null,
                     null,
                     null,
                     null);
@@ -578,7 +586,8 @@ public final class WorkflowExecutor {
                     null,
                     errorType,
                     message,
-                    durationMs);
+                    durationMs,
+                    null);
         }
     }
 

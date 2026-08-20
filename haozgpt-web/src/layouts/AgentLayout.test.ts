@@ -35,6 +35,7 @@ describe('Agent 生命周期布局', () => {
       name: '客服助手',
       description: '回答产品问题',
       status: 'DRAFT',
+      agentType: 'WORKFLOW',
       draftVersion: 4,
       modelConfigId: 11,
       systemPrompt: '可靠回答',
@@ -79,9 +80,10 @@ describe('Agent 生命周期布局', () => {
       .mockResolvedValueOnce(response(200, {
         id: 7,
         name: '客服助手',
-        description: '回答产品问题',
-        status: 'DRAFT',
-        draftVersion: 4,
+      description: '回答产品问题',
+      status: 'DRAFT',
+      agentType: 'WORKFLOW',
+      draftVersion: 4,
         modelConfigId: 11,
         systemPrompt: '可靠回答',
         knowledgeBaseIds: [],
@@ -126,6 +128,7 @@ describe('Agent 生命周期布局', () => {
       name: '客服助手',
       description: '已更新',
       status: 'DRAFT',
+      agentType: 'WORKFLOW',
       draftVersion: 4,
       modelConfigId: 11,
       systemPrompt: '可靠回答',
@@ -140,9 +143,10 @@ describe('Agent 生命周期布局', () => {
       .mockResolvedValueOnce(response(200, {
         id: 7,
         name: '客服助手',
-        description: '回答产品问题',
-        status: 'DRAFT',
-        draftVersion: 4,
+      description: '回答产品问题',
+      status: 'DRAFT',
+      agentType: 'WORKFLOW',
+      draftVersion: 4,
         modelConfigId: 11,
         systemPrompt: '可靠回答',
         knowledgeBaseIds: [],
@@ -188,6 +192,7 @@ describe('Agent 生命周期布局', () => {
       name: '人事助手',
       description: '回答人事问题',
       status: 'DRAFT',
+      agentType: 'WORKFLOW',
       draftVersion: 1,
       modelConfigId: 12,
       systemPrompt: '可靠回答',
@@ -197,5 +202,91 @@ describe('Agent 生命周期布局', () => {
 
     expect(wrapper.text()).toContain('人事助手')
     expect(wrapper.find('[data-testid="debug-page"]').exists()).toBe(true)
+  })
+
+  it('对话 Agent 隐藏工作流导航并纠正到对话编辑器', async () => {
+    fetchMock.mockResolvedValueOnce(response(200, {
+      id: 9,
+      name: '制度问答',
+      description: '回答制度问题',
+      status: 'DRAFT',
+      agentType: 'CONVERSATION',
+      draftVersion: 2,
+      modelConfigId: 11,
+      systemPrompt: '可靠回答',
+      knowledgeBaseIds: [],
+    }))
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{
+        path: '/workbench/agents/:agentId',
+        name: 'agent',
+        component: AgentLayout,
+        children: [
+          {
+            path: 'conversation',
+            name: 'agent-conversation',
+            component: { template: '<div data-testid="conversation-page">对话编辑器</div>' },
+          },
+          {
+            path: 'settings',
+            name: 'agent-settings',
+            component: { template: '<div>设置页面</div>' },
+          },
+        ],
+      }],
+    })
+    await router.push('/workbench/agents/9/settings')
+    const wrapper = mount({ template: '<RouterView />' }, {
+      global: { plugins: [router] },
+    })
+    await flushPromises()
+
+    expect(router.currentRoute.value.fullPath).toBe('/workbench/agents/9/conversation')
+    expect(wrapper.get('[data-testid="conversation-page"]').text()).toBe('对话编辑器')
+    expect(wrapper.find('[data-testid="agent-nav-settings"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('对话 Agent')
+  })
+
+  it('工作流 Agent 访问对话路由时回到基础配置页', async () => {
+    fetchMock.mockResolvedValueOnce(response(200, {
+      id: 10,
+      name: '审批工作流',
+      status: 'DRAFT',
+      agentType: 'WORKFLOW',
+      draftVersion: 1,
+      modelConfigId: 11,
+      systemPrompt: '可靠回答',
+      knowledgeBaseIds: [],
+    }))
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{
+        path: '/workbench/agents/:agentId',
+        name: 'agent',
+        component: AgentLayout,
+        children: [
+          {
+            path: 'conversation',
+            name: 'agent-conversation',
+            component: { template: '<div>对话编辑器</div>' },
+          },
+          {
+            path: 'settings',
+            name: 'agent-settings',
+            component: { template: '<div data-testid="settings-page">设置页面</div>' },
+          },
+        ],
+      }],
+    })
+    await router.push('/workbench/agents/10/conversation')
+    const wrapper = mount({ template: '<RouterView />' }, {
+      global: { plugins: [router] },
+    })
+    await flushPromises()
+
+    expect(router.currentRoute.value.fullPath).toBe('/workbench/agents/10/settings')
+    expect(wrapper.get('[data-testid="settings-page"]').text()).toBe('设置页面')
+    expect(wrapper.text()).toContain('工作流 Agent')
   })
 })

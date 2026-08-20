@@ -4,6 +4,10 @@ import com.haozgpt.module.agent.service.AgentDraftService;
 import com.haozgpt.module.agent.service.AgentDraftService.AgentDraftCommand;
 import com.haozgpt.module.agent.service.AgentDraftService.AgentDraftView;
 import com.haozgpt.module.agent.service.AgentDraftService.WorkflowDraftView;
+import com.haozgpt.module.agent.service.AgentType;
+import com.haozgpt.module.agent.service.ConversationAgentDraftService;
+import com.haozgpt.module.agent.service.ConversationAgentDraftService.ConversationAgentDraftCommand;
+import com.haozgpt.module.agent.service.ConversationAgentDraftService.ConversationAgentDraftView;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -12,6 +16,7 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
+import java.math.BigDecimal;
 import java.util.List;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -21,6 +26,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 import tools.jackson.databind.JsonNode;
@@ -31,14 +37,18 @@ import tools.jackson.databind.JsonNode;
 public class AgentController {
 
     private final AgentDraftService agentDraftService;
+    private final ConversationAgentDraftService conversationAgentDraftService;
 
     /**
      * 创建 Agent 管理接口。
      *
      * @param agentDraftService Agent 草稿服务
      */
-    public AgentController(AgentDraftService agentDraftService) {
+    public AgentController(
+            AgentDraftService agentDraftService,
+            ConversationAgentDraftService conversationAgentDraftService) {
         this.agentDraftService = agentDraftService;
+        this.conversationAgentDraftService = conversationAgentDraftService;
     }
 
     /**
@@ -48,8 +58,9 @@ public class AgentController {
      */
     @Operation(summary = "查询 Agent 草稿")
     @GetMapping
-    public List<AgentDraftView> listAgents() {
-        return agentDraftService.list();
+    public List<AgentDraftView> listAgents(
+            @RequestParam(name = "agentType", required = false) AgentType agentType) {
+        return agentDraftService.list(agentType);
     }
 
     /**
@@ -73,7 +84,7 @@ public class AgentController {
     @Operation(summary = "创建 Agent 草稿")
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
-    public AgentDraftView createAgent(@Valid @RequestBody AgentDraftRequest request) {
+    public AgentDraftView createAgent(@Valid @RequestBody AgentCreateRequest request) {
         return agentDraftService.create(request.toCommand());
     }
 
@@ -118,6 +129,34 @@ public class AgentController {
     }
 
     /**
+     * 查询对话 Agent 配置草稿。
+     *
+     * @param agentId Agent 主键
+     * @return 对话 Agent 草稿
+     */
+    @Operation(summary = "查询对话 Agent 草稿")
+    @GetMapping("/{agentId}/conversation-draft")
+    public ConversationAgentDraftView getConversationDraft(
+            @PathVariable("agentId") long agentId) {
+        return conversationAgentDraftService.get(agentId);
+    }
+
+    /**
+     * 保存对话 Agent 配置草稿。
+     *
+     * @param agentId Agent 主键
+     * @param request 对话 Agent 配置
+     * @return 保存后的对话 Agent 草稿
+     */
+    @Operation(summary = "保存对话 Agent 草稿")
+    @PutMapping("/{agentId}/conversation-draft")
+    public ConversationAgentDraftView updateConversationDraft(
+            @PathVariable("agentId") long agentId,
+            @Valid @RequestBody ConversationAgentDraftRequest request) {
+        return conversationAgentDraftService.update(agentId, request.toCommand());
+    }
+
+    /**
      * 校验并保存新的工作流草稿版本。
      *
      * @param agentId Agent 主键
@@ -133,13 +172,14 @@ public class AgentController {
         return agentDraftService.saveWorkflow(agentId, request.workflow());
     }
 
-    @Schema(name = "AgentDraftRequest")
-    public record AgentDraftRequest(
+    @Schema(name = "AgentCreateRequest")
+    public record AgentCreateRequest(
             @NotBlank @Size(max = 100) String name,
             @Size(max = 500) String description,
             @Positive long modelConfigId,
             @NotBlank String systemPrompt,
-            @NotNull List<@Positive Long> knowledgeBaseIds) {
+            @NotNull List<@Positive Long> knowledgeBaseIds,
+            @NotNull AgentType agentType) {
 
         /**
          * 转换为 Agent 草稿命令。
@@ -152,7 +192,70 @@ public class AgentController {
                     description,
                     modelConfigId,
                     systemPrompt,
-                    knowledgeBaseIds);
+                    knowledgeBaseIds,
+                    agentType);
+        }
+    }
+
+    @Schema(name = "AgentDraftRequest")
+    public record AgentDraftRequest(
+            @NotBlank @Size(max = 100) String name,
+            @Size(max = 500) String description,
+            @Positive long modelConfigId,
+            @NotBlank String systemPrompt,
+            @NotNull List<@Positive Long> knowledgeBaseIds,
+            AgentType agentType) {
+
+        /**
+         * 转换为 Agent 草稿更新命令。
+         *
+         * @return Agent 草稿命令
+         */
+        public AgentDraftCommand toCommand() {
+            return new AgentDraftCommand(
+                    name,
+                    description,
+                    modelConfigId,
+                    systemPrompt,
+                    knowledgeBaseIds,
+                    agentType);
+        }
+    }
+
+    @Schema(name = "ConversationAgentDraftRequest")
+    public record ConversationAgentDraftRequest(
+            @NotBlank @Size(max = 100) String name,
+            @Size(max = 500) String description,
+            @Positive long modelConfigId,
+            @NotBlank String systemPrompt,
+            @NotNull List<@Positive Long> knowledgeBaseIds,
+            @Size(max = 2000) String openingMessage,
+            List<@NotBlank @Size(max = 200) String> suggestedQuestions,
+            String retrievalMode,
+            BigDecimal minimumRelevance,
+            @Positive int citationTokenBudget,
+            @Positive Long rerankModelConfigId,
+            boolean queryOptimization) {
+
+        /**
+         * 转换对话 Agent 草稿服务命令。
+         *
+         * @return 对话 Agent 草稿命令
+         */
+        public ConversationAgentDraftCommand toCommand() {
+            return new ConversationAgentDraftCommand(
+                    name,
+                    description,
+                    modelConfigId,
+                    systemPrompt,
+                    knowledgeBaseIds,
+                    openingMessage,
+                    suggestedQuestions,
+                    retrievalMode,
+                    minimumRelevance,
+                    citationTokenBudget,
+                    rerankModelConfigId,
+                    queryOptimization);
         }
     }
 

@@ -2,17 +2,20 @@
 import { BookOpenText, ChevronRight } from '@lucide/vue'
 import {
   citationElementId,
+  citationLocation,
   type ChatCitation,
 } from '../../composables/useAgentRun'
 
-const { citations, idPrefix = 'citation' } = defineProps<{
+const { citations, idPrefix = 'citation', showPreview = false } = defineProps<{
   citations: ChatCitation[]
   idPrefix?: string
+  showPreview?: boolean
 }>()
 
 const emit = defineEmits<{
   select: [citation: ChatCitation]
 }>()
+
 </script>
 
 <template>
@@ -25,13 +28,12 @@ const emit = defineEmits<{
       <button type="button" @click="emit('select', citation)">
         <span class="citation-list__index">{{ index + 1 }}</span>
         <BookOpenText :size="14" />
-        <span class="citation-list__content">
-          <strong>{{ citation.documentName }}</strong>
-          <small>
-            {{ citation.headingPath || '未标注标题路径' }}
-            <template v-if="citation.position"> · {{ citation.position }}</template>
-            <template v-if="citation.chunkId"> · 分片 {{ citation.chunkId }}</template>
-          </small>
+          <span class="citation-list__content">
+            <strong>{{ citation.documentName }}</strong>
+            <small v-if="citationLocation(citation)">{{ citationLocation(citation) }}</small>
+            <p v-if="showPreview && citation.contentPreview" class="citation-list__preview">
+              {{ citation.contentPreview }}
+            </p>
         </span>
         <ChevronRight :size="14" />
       </button>
@@ -83,7 +85,8 @@ const emit = defineEmits<{
 
 .citation-list__content,
 .citation-list__content strong,
-.citation-list__content small {
+.citation-list__content small,
+.citation-list__preview {
   min-width: 0;
   display: block;
 }
@@ -94,6 +97,17 @@ const emit = defineEmits<{
   font-size: 10px;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.citation-list__preview {
+  display: -webkit-box;
+  margin: 7px 0 0;
+  overflow: hidden;
+  color: #586762;
+  font-size: 9px;
+  line-height: 1.55;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 5;
 }
 
 .citation-list__content small {

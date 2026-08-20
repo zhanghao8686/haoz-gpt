@@ -1,5 +1,6 @@
 package com.haozgpt.module.knowledge.repository;
 
+import com.haozgpt.module.knowledge.repository.KnowledgeImportJobRepository.ImportJob;
 import com.haozgpt.module.knowledge.repository.KnowledgeJobRepository.KnowledgeJob;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -147,6 +148,113 @@ public class KnowledgeIndexRepository {
     }
 
     /**
+     * 登记整批导入版本并读取新批次和当前活动文档的全部检索索引。
+     *
+     * @param job 当前导入任务租约
+     * @param batchId 导入批次主键
+     * @param knowledgeBaseId 知识库主键
+     * @param indexVersion 目标索引版本
+     * @param vectorDimension 部署级向量维度
+     * @return 待向量化索引
+     */
+    @Transactional
+    public List<IndexInput> prepareImportVersion(
+            ImportJob job,
+            long batchId,
+            long knowledgeBaseId,
+            long indexVersion,
+            int vectorDimension) {
+        lockOwnedImportJob(job);
+        long modelConfigId = jdbcClient.sql(
+                        """
+                        SELECT embedding_model_config_id
+                        FROM knowledge_base
+                        WHERE id = :knowledgeBaseId
+                        """)
+                .param("knowledgeBaseId", knowledgeBaseId)
+                .query(Long.class)
+                .single();
+        int documentCount = jdbcClient.sql(
+                        """
+                        SELECT COUNT(*)
+                        FROM knowledge_document
+                        WHERE knowledge_base_id = :knowledgeBaseId
+                          AND (
+                              import_batch_id = :batchId
+                              OR (
+                                  import_batch_id IS DISTINCT FROM :batchId
+                                  AND processing_status = 'AVAILABLE'
+                                  AND active_index_version IS NOT NULL
+                              )
+                          )
+                        """)
+                .param("knowledgeBaseId", knowledgeBaseId)
+                .param("batchId", batchId)
+                .query(Integer.class)
+                .single();
+        jdbcClient.sql(
+                        """
+                        INSERT INTO knowledge_index_version (
+                            knowledge_base_id, version, embedding_model_config_id,
+                            vector_store_type, vector_dimension, status,
+                            expected_document_count
+                        )
+                        VALUES (
+                            :knowledgeBaseId, :version, :modelConfigId,
+                            'PGVECTOR', :vectorDimension, 'BUILDING',
+                            :documentCount
+                        )
+                        ON CONFLICT (knowledge_base_id, version)
+                        DO UPDATE SET
+                            embedding_model_config_id = EXCLUDED.embedding_model_config_id,
+                            vector_dimension = EXCLUDED.vector_dimension,
+                            expected_document_count = EXCLUDED.expected_document_count,
+                            status = 'BUILDING',
+                            error_summary = NULL,
+                            activated_at = NULL
+                        """)
+                .param("knowledgeBaseId", knowledgeBaseId)
+                .param("version", indexVersion)
+                .param("modelConfigId", modelConfigId)
+                .param("vectorDimension", vectorDimension)
+                .param("documentCount", documentCount)
+                .update();
+        return jdbcClient.sql(
+                        """
+                        SELECT chunk_index.id, chunk_index.index_text,
+                               :modelConfigId AS embedding_model_config_id
+                        FROM knowledge_chunk_index chunk_index
+                        JOIN knowledge_chunk chunk
+                          ON chunk.id = chunk_index.chunk_id
+                        JOIN knowledge_document document
+                          ON document.id = chunk.document_id
+                        WHERE document.knowledge_base_id = :knowledgeBaseId
+                          AND (
+                              (
+                                  document.import_batch_id = :batchId
+                                  AND chunk.index_version = :version
+                              )
+                              OR (
+                                  document.import_batch_id IS DISTINCT FROM :batchId
+                                  AND document.processing_status = 'AVAILABLE'
+                                  AND chunk.index_version =
+                                      document.active_index_version
+                              )
+                          )
+                        ORDER BY chunk_index.id
+                        """)
+                .param("modelConfigId", modelConfigId)
+                .param("knowledgeBaseId", knowledgeBaseId)
+                .param("batchId", batchId)
+                .param("version", indexVersion)
+                .query((resultSet, rowNumber) -> new IndexInput(
+                        resultSet.getLong("id"),
+                        resultSet.getString("index_text"),
+                        resultSet.getLong("embedding_model_config_id")))
+                .list();
+    }
+
+    /**
      * 登记模型重建版本并读取当前活动文档的全部检索索引。
      *
      * @param knowledgeBaseId 知识库主键
@@ -241,7 +349,9 @@ public class KnowledgeIndexRepository {
                         WHERE document.knowledge_base_id = :knowledgeBaseId
                           AND document.processing_status = 'AVAILABLE'
                           AND source.index_version = document.active_index_version
+                          AND source_index.qa_pair_id IS NULL
                         ON CONFLICT (chunk_id, index_type)
+                            WHERE qa_pair_id IS NULL
                         DO UPDATE SET
                             index_text = EXCLUDED.index_text,
                             embedding_model_config_id =
@@ -357,6 +467,54 @@ public class KnowledgeIndexRepository {
     }
 
     /**
+     * 校验导入任务租约和文档状态后执行整批向量写入。
+     *
+     * @param job 当前导入任务租约
+     * @param recordIds 待写入的检索索引主键
+     * @param action 向量存储写入动作
+     */
+    @Transactional
+    public void executeImportVectorWrite(
+            ImportJob job,
+            List<Long> recordIds,
+            Runnable action) {
+        lockOwnedImportJob(job);
+        if (recordIds.isEmpty()) {
+            throw new CancellationException("知识索引记录已失效");
+        }
+        List<VectorWriteState> states = jdbcClient.sql(
+                        """
+                        SELECT chunk_index.id, document.processing_status
+                        FROM knowledge_chunk_index chunk_index
+                        JOIN knowledge_chunk chunk
+                          ON chunk.id = chunk_index.chunk_id
+                        JOIN knowledge_document document
+                          ON document.id = chunk.document_id
+                        WHERE chunk_index.id IN (:recordIds)
+                        ORDER BY chunk_index.id
+                        FOR SHARE OF document
+                        """)
+                .param("recordIds", recordIds)
+                .query((resultSet, rowNumber) -> new VectorWriteState(
+                        resultSet.getLong("id"),
+                        resultSet.getString("processing_status")))
+                .list();
+        Set<Long> expectedRecordIds = Set.copyOf(recordIds);
+        Set<Long> actualRecordIds = states.stream()
+                .map(VectorWriteState::recordId)
+                .collect(java.util.stream.Collectors.toUnmodifiableSet());
+        boolean deleting = states.stream()
+                .map(VectorWriteState::processingStatus)
+                .anyMatch(DELETION_STATUSES::contains);
+        if (recordIds.size() != expectedRecordIds.size()
+                || !actualRecordIds.equals(expectedRecordIds)
+                || deleting) {
+            throw new CancellationException("知识文档状态已不允许写入向量");
+        }
+        action.run();
+    }
+
+    /**
      * 原子切换知识库活动索引，并仅激活本版本新生成的文档分片。
      *
      * @param knowledgeBaseId 知识库主键
@@ -382,6 +540,22 @@ public class KnowledgeIndexRepository {
         lockOwnedJob(job);
         activateVersionUnchecked(knowledgeBaseId, indexVersion);
         completeOwnedJob(job);
+    }
+
+    /**
+     * 校验导入任务租约后原子激活整批索引版本。
+     *
+     * @param knowledgeBaseId 知识库主键
+     * @param indexVersion 目标索引版本
+     * @param job 当前导入任务租约
+     */
+    @Transactional
+    public void activateImportVersion(
+            long knowledgeBaseId,
+            long indexVersion,
+            ImportJob job) {
+        lockOwnedImportJob(job);
+        activateVersionUnchecked(knowledgeBaseId, indexVersion);
     }
 
     /**
@@ -590,6 +764,34 @@ public class KnowledgeIndexRepository {
     }
 
     /**
+     * 锁定并校验当前导入任务领取者。
+     *
+     * @param job 当前导入任务租约
+     */
+    private void lockOwnedImportJob(ImportJob job) {
+        boolean owned = jdbcClient.sql(
+                        """
+                        SELECT 1
+                        FROM knowledge_import_job
+                        WHERE id = :jobId
+                          AND status = 'RUNNING'
+                          AND worker_id = :workerId
+                          AND attempt_count = :attemptCount
+                          AND lease_until >= CURRENT_TIMESTAMP
+                        FOR UPDATE
+                        """)
+                .param("jobId", job.id())
+                .param("workerId", job.workerId())
+                .param("attemptCount", job.attemptCount())
+                .query(Integer.class)
+                .optional()
+                .isPresent();
+        if (!owned) {
+            throw new CancellationException("知识导入任务租约已失效");
+        }
+    }
+
+    /**
      * 在索引切换事务中同步完成当前任务。
      *
      * @param job 当前任务租约
@@ -715,7 +917,7 @@ public class KnowledgeIndexRepository {
                         """
                         SELECT chunk.id, document.id AS document_id, document.file_name,
                                chunk.heading_path, chunk.content, chunk.position,
-                               chunk.token_count, chunk.index_version
+                               chunk.token_count, chunk.index_version, chunk.page_number
                         FROM knowledge_chunk chunk
                         JOIN knowledge_document document ON document.id = chunk.document_id
                         WHERE chunk.id IN (:chunkIds)
@@ -742,7 +944,8 @@ public class KnowledgeIndexRepository {
                 resultSet.getString("content"),
                 resultSet.getInt("position"),
                 resultSet.getInt("token_count"),
-                resultSet.getLong("index_version"));
+                resultSet.getLong("index_version"),
+                resultSet.getObject("page_number", Integer.class));
     }
 
     public record IndexInput(long recordId, String text, long modelConfigId) {
@@ -771,6 +974,40 @@ public class KnowledgeIndexRepository {
             String content,
             int position,
             int tokenCount,
-            long indexVersion) {
+            long indexVersion,
+            Integer pageNumber) {
+
+        /**
+         * 兼容未记录 PDF 页码的旧调用方。
+         *
+         * @param chunkId 分片主键
+         * @param documentId 文档主键
+         * @param documentName 文档名称
+         * @param headingPath 标题路径
+         * @param content 分片正文
+         * @param position 分片位置
+         * @param tokenCount Token 数
+         * @param indexVersion 索引版本
+         */
+        public ChunkDetail(
+                long chunkId,
+                long documentId,
+                String documentName,
+                String headingPath,
+                String content,
+                int position,
+                int tokenCount,
+                long indexVersion) {
+            this(
+                    chunkId,
+                    documentId,
+                    documentName,
+                    headingPath,
+                    content,
+                    position,
+                    tokenCount,
+                    indexVersion,
+                    null);
+        }
     }
 }

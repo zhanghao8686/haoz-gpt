@@ -50,7 +50,15 @@ describe('平台路由', () => {
     await router.push('/workbench/agents/7/workflow')
     expect(router.currentRoute.value.meta.area).toBe('workbench')
 
+    await router.push('/workbench/agents/7/conversation')
+    expect(router.currentRoute.value.name).toBe('agent-conversation')
+    expect(router.currentRoute.value.meta.area).toBe('workbench')
+
     await router.push('/knowledge/8/search')
+    expect(router.currentRoute.value.meta.area).toBe('knowledge')
+
+    await router.push('/knowledge/8/datasets/import/21/preview')
+    expect(router.currentRoute.value.name).toBe('knowledge-import-preview')
     expect(router.currentRoute.value.meta.area).toBe('knowledge')
 
     await router.push('/account/models')
@@ -86,6 +94,10 @@ describe('平台路由', () => {
     await router.push('/workbench/agents/0/workflow')
     expect(router.currentRoute.value.name).toBe('not-found')
     expect(router.currentRoute.value.fullPath).toBe('/workbench/agents/0/workflow')
+
+    await router.push('/knowledge/8/datasets/import/0/files')
+    expect(router.currentRoute.value.name).toBe('not-found')
+    expect(router.currentRoute.value.fullPath).toBe('/knowledge/8/datasets/import/0/files')
 
     for (const invalidId of ['1e2', '0x10', '1.0', '9007199254740992']) {
       await router.push(`/chat/${invalidId}`)

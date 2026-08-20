@@ -68,6 +68,8 @@ function conversation(
     agentId: 7,
     agentName: '制度问答助手',
     publicationVersion: 3,
+    openingMessage: '你好，我可以回答制度问题。',
+    suggestedQuestions: ['年假怎么计算？'],
     sessionId: 'session-19',
     createdAt: '2026-08-18T06:00:00Z',
     updatedAt: '2026-08-18T06:10:00Z',
@@ -116,7 +118,7 @@ describe('门户正式会话', () => {
     fetchMock.mockResolvedValueOnce(sseResponse([
       'event: run_started\ndata: {"runId":41,"workflowVersion":3}\n\n',
       'event: node_started\ndata: {"nodeId":"knowledge","nodeType":"KNOWLEDGE"}\n\n',
-      'event: citation\ndata: {"citation":{"documentId":1,"documentName":"员工手册.pdf","chunkId":2,"indexVersion":3,"headingPath":"休假制度"}}\n\n',
+      'event: citation\ndata: {"citation":{"documentId":1,"documentName":"员工手册.pdf","chunkId":2,"position":0,"indexVersion":3,"contentPreview":"年假按累计工作年限计算。"}}\n\n',
       'event: node_output\ndata: {"nodeId":"knowledge","nodeType":"KNOWLEDGE","durationMs":180,"outputSummary":{"citationCount":1}}\n\n',
       'event: text_delta\ndata: {"nodeId":"llm","nodeType":"LLM","delta":"第一段"}\n\n',
       'event: text_delta\ndata: {"nodeId":"llm","nodeType":"LLM","delta":"第二段"}\n\n',
@@ -144,8 +146,9 @@ describe('门户正式会话', () => {
           documentId: 1,
           documentName: '员工手册.pdf',
           chunkId: 2,
+          position: 0,
           indexVersion: 3,
-          headingPath: '休假制度',
+          contentPreview: '年假按累计工作年限计算。',
         }],
       },
     ])))
@@ -159,6 +162,10 @@ describe('门户正式会话', () => {
     expect(wrapper.text()).toContain('检索知识')
     expect(wrapper.text()).toContain('180 ms')
     expect(wrapper.text()).toContain('员工手册.pdf')
+    expect(wrapper.text()).toContain('第 1 个分片')
+    expect(wrapper.text()).not.toContain('未标注标题路径')
+    expect(wrapper.get('[data-testid="run-panel"]').text())
+      .toContain('年假按累计工作年限计算。')
     const messageCitation = wrapper.get('[id^="message-"]')
     const runCitation = wrapper.get('[id^="run-panel-"]')
     expect(messageCitation.attributes('id')).not.toBe(runCitation.attributes('id'))
@@ -195,6 +202,9 @@ describe('门户正式会话', () => {
     })
     await flushPromises()
 
+    expect(wrapper.text()).toContain('你好，我可以回答制度问题。')
+    expect(wrapper.get('[data-testid="suggested-question-0"]').text())
+      .toContain('年假怎么计算？')
     await wrapper.get('[data-testid="open-run-panel"]').trigger('click')
     expect(wrapper.get('[data-testid="run-panel"]').classes())
       .toContain('run-transparency--open')

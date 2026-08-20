@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { provide, ref, watch } from 'vue'
+import { computed, provide, ref, watch } from 'vue'
 import {
   ArrowLeft,
   Bot,
@@ -9,18 +9,37 @@ import {
   Settings2,
   Workflow,
 } from '@lucide/vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { apiErrorMessage, apiRequest } from '../api'
 import {
   agentContextKey,
+  agentEditorPath,
   type AgentDraft,
 } from '../views/workbench/agentContext'
 
 const route = useRoute()
+const router = useRouter()
 const agent = ref<AgentDraft>()
 const isLoading = ref(true)
 const pageError = ref('')
+const isConversationAgent = computed(() => agent.value?.agentType === 'CONVERSATION')
 let loadSequence = 0
+
+/**
+ * 将错误的 Agent 子路由纠正到对应类型的编辑器。
+ *
+ * @param currentAgent 当前 Agent
+ */
+async function ensureCorrectEditor(currentAgent: AgentDraft): Promise<void> {
+  const routeSection = route.path.split('/').filter(Boolean).at(-1) ?? ''
+  const isSharedPublishRoute = routeSection === 'publish'
+  const isMatchingEditor = currentAgent.agentType === 'CONVERSATION'
+    ? routeSection === 'conversation'
+    : ['settings', 'workflow', 'debug'].includes(routeSection)
+  if (!isSharedPublishRoute && !isMatchingEditor) {
+    await router.replace(agentEditorPath(currentAgent))
+  }
+}
 
 /**
  * 查询当前路由对应的 Agent 摘要。
@@ -41,6 +60,7 @@ async function refreshAgent(): Promise<void> {
     const response = await apiRequest<AgentDraft>(`/api/admin/v1/agents/${agentId}`)
     if (requestSequence === loadSequence) {
       agent.value = response
+      await ensureCorrectEditor(response)
     }
   } catch (error) {
     if (requestSequence === loadSequence) {
@@ -62,10 +82,18 @@ provide(agentContextKey, {
 })
 
 watch(() => route.params.agentId, refreshAgent, { immediate: true })
+watch(() => route.name, () => {
+  if (agent.value) {
+    void ensureCorrectEditor(agent.value)
+  }
+})
 </script>
 
 <template>
-  <section class="agent-layout">
+  <section
+    class="agent-layout"
+    :class="{ 'agent-layout--conversation': isConversationAgent }"
+  >
     <div v-if="isLoading" class="agent-layout__state" aria-live="polite">
       <LoaderCircle class="spin" :size="20" />
       正在加载 Agent
@@ -91,11 +119,18 @@ watch(() => route.params.agentId, refreshAgent, { immediate: true })
         <span class="agent-layout__icon"><Bot :size="18" /></span>
         <div>
           <strong>{{ agent.name }}</strong>
-          <small>草稿 v{{ agent.draftVersion }}</small>
+          <small>
+            {{ isConversationAgent ? '对话 Agent' : '工作流 Agent' }}
+            · 草稿 v{{ agent.draftVersion }}
+          </small>
         </div>
       </header>
 
-      <nav class="agent-layout__nav" aria-label="Agent 生命周期">
+      <nav
+        v-if="!isConversationAgent"
+        class="agent-layout__nav"
+        aria-label="Agent 生命周期"
+      >
         <RouterLink
           :to="`/workbench/agents/${agent.id}/settings`"
           data-testid="agent-nav-settings"
@@ -226,6 +261,14 @@ watch(() => route.params.agentId, refreshAgent, { immediate: true })
   min-width: 0;
   min-height: 0;
   overflow: hidden;
+}
+
+.agent-layout--conversation {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.agent-layout--conversation .agent-layout__content {
+  grid-column: 1;
 }
 
 .agent-layout__state {

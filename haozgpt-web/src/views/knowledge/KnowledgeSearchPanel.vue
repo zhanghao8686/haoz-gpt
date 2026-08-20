@@ -289,14 +289,13 @@ watch(
               <span>{{ index + 1 }}</span>
               <div>
                 <strong>{{ citation.documentName }}</strong>
-                <small>{{ citation.headingPath || '无标题路径' }}</small>
+                <small v-if="citation.headingPath">{{ citation.headingPath }}</small>
               </div>
               <b>{{ finalScore(citation) }}</b>
             </header>
             <p>{{ citation.content }}</p>
             <footer>
-              <span>位置 {{ citation.position }}</span>
-              <span>分片 {{ citation.chunkId }}</span>
+              <span>第 {{ citation.position + 1 }} 个分片</span>
               <span>索引 v{{ citation.indexVersion }}</span>
               <span>{{ citation.tokenCount }} Tokens</span>
             </footer>

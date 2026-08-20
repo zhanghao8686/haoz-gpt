@@ -12,6 +12,7 @@ import static org.mockito.Mockito.when;
 
 import com.haozgpt.module.agent.repository.AgentRepository;
 import com.haozgpt.module.agent.repository.AgentRepository.AgentRecord;
+import com.haozgpt.module.agent.repository.ConversationAgentRepository;
 import com.haozgpt.module.agent.repository.ToolSkillRepository;
 import com.haozgpt.module.agent.service.AgentDraftService.AgentDraftCommand;
 import com.haozgpt.module.agent.service.AgentDraftService.WorkflowDraftView;
@@ -51,6 +52,12 @@ class AgentDraftServiceTest {
     @Mock
     private KnowledgeBaseAvailabilityApi knowledgeBaseAvailabilityApi;
 
+    @Mock
+    private ConversationAgentRepository conversationAgentRepository;
+
+    @Mock
+    private ConversationAgentDraftService conversationAgentDraftService;
+
     private final ObjectMapper objectMapper = new ObjectMapper();
     private AgentDraftService service;
 
@@ -67,7 +74,9 @@ class AgentDraftServiceTest {
                 knowledgeBaseAvailabilityApi,
                 modelConfigurationService,
                 new WorkflowValidator(),
-                objectMapper);
+                objectMapper,
+                conversationAgentRepository,
+                conversationAgentDraftService);
     }
 
     /**
@@ -92,6 +101,58 @@ class AgentDraftServiceTest {
         assertThat(created.name()).isEqualTo("客服助手");
         assertThat(created.draftVersion()).isZero();
         assertThat(created.workflow()).isNull();
+    }
+
+    /**
+     * 验证对话 Agent 调试直接委托对话草稿服务，不要求工作流草稿。
+     */
+    @Test
+    void preparesConversationDraftWithoutWorkflowRecord() {
+        AgentRecord conversationAgent = new AgentRecord(
+                3L,
+                "客服助手",
+                "回答产品问题",
+                "DRAFT",
+                "CONVERSATION",
+                7L,
+                "回答问题",
+                0L,
+                OffsetDateTime.parse("2026-08-19T08:00:00Z"));
+        AgentExecutionSnapshot snapshot = new AgentExecutionSnapshot(
+                3L,
+                "客服助手",
+                "回答产品问题",
+                7L,
+                "回答问题",
+                2L,
+                1,
+                objectMapper.readTree(
+                        """
+                        {
+                          "schemaVersion":1,
+                          "nodes":[
+                            {"id":"conversation-start","type":"START","config":{}},
+                            {"id":"conversation-end","type":"END","config":{}}
+                          ],
+                          "edges":[
+                            {"id":"e1","sourceNodeId":"conversation-start",
+                             "targetNodeId":"conversation-end"}
+                          ]
+                        }
+                        """),
+                "",
+                Set.of(),
+                Set.of(),
+                "CONVERSATION",
+                2L,
+                AgentExecutionSnapshot.ConversationExperience.empty());
+        when(repository.findAgent(3L)).thenReturn(Optional.of(conversationAgent));
+        when(conversationAgentDraftService.prepareDraftRun(3L)).thenReturn(snapshot);
+
+        assertThat(service.prepareDraftRun(3L)).isSameAs(snapshot);
+
+        verify(conversationAgentDraftService).prepareDraftRun(3L);
+        verify(repository, never()).findLatestWorkflow(3L);
     }
 
     /**

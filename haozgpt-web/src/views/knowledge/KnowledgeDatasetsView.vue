@@ -4,12 +4,12 @@ import {
   CircleAlert,
   FileText,
   LoaderCircle,
+  Plus,
   RefreshCw,
   RotateCcw,
   Trash2,
-  Upload,
 } from '@lucide/vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { apiErrorMessage, apiRequest } from '../../api'
 import { knowledgeContextKey } from './knowledgeContext'
 
@@ -36,6 +36,9 @@ interface KnowledgeDocument {
   retryable: boolean
   activeIndexVersion?: number
   chunkCount: number
+  qaPairCount?: number
+  processingMode?: 'CHUNK' | 'QA'
+  chunkStrategy?: 'LEGACY_DEFAULT' | 'PARAGRAPH' | 'LENGTH' | 'DELIMITER'
   attemptCount?: number
   maxAttempts?: number
   updatedAt?: string
@@ -73,23 +76,21 @@ const POLLING_STATUSES = new Set<DocumentStatus>([
 ])
 
 const route = useRoute()
+const router = useRouter()
 const knowledgeContext = inject(knowledgeContextKey)
 const documents = ref<KnowledgeDocument[]>([])
-const selectedFile = ref<File>()
-const fileInput = ref<HTMLInputElement>()
 const isLoading = ref(true)
 const isRefreshing = ref(false)
-const isUploading = ref(false)
 const retryingDocumentIds = reactive(new Set<number>())
 const deletingDocumentIds = reactive(new Set<number>())
 const actionErrors = reactive<Record<number, string>>({})
 const pageError = ref('')
-const uploadError = ref('')
 let pollTimer: ReturnType<typeof setTimeout> | undefined
 let loadSequence = 0
 
 const knowledgeId = computed(() => Number(route.params.knowledgeId))
 const canUpload = computed(() => knowledgeContext?.knowledge.value?.status !== 'ARCHIVED')
+const importedMessage = computed(() => route.query.imported === '1')
 
 /**
  * 清除下一次文档状态轮询。
@@ -162,42 +163,16 @@ async function refreshDocuments(): Promise<void> {
 }
 
 /**
- * 保存用户选择的上传文件。
- *
- * @param event 文件输入事件
+ * 进入知识导入向导。
  */
-function selectFile(event: Event): void {
-  selectedFile.value = (event.target as HTMLInputElement).files?.[0]
-  uploadError.value = ''
-}
-
-/**
- * 上传一份知识文档。
- */
-async function uploadDocument(): Promise<void> {
-  if (!selectedFile.value || isUploading.value || !canUpload.value) {
+async function startImport(): Promise<void> {
+  if (!canUpload.value) {
     return
   }
-  isUploading.value = true
-  uploadError.value = ''
-  const body = new FormData()
-  body.append('file', selectedFile.value)
-  try {
-    const created = await apiRequest<KnowledgeDocument>(
-      `/api/admin/v1/knowledge-bases/${knowledgeId.value}/documents`,
-      { method: 'POST', body },
-    )
-    documents.value.push(created)
-    selectedFile.value = undefined
-    if (fileInput.value) {
-      fileInput.value.value = ''
-    }
-    schedulePoll()
-  } catch (error) {
-    uploadError.value = apiErrorMessage(error, '上传文档失败')
-  } finally {
-    isUploading.value = false
-  }
+  await router.push({
+    name: 'knowledge-import-start',
+    params: { knowledgeId: String(knowledgeId.value) },
+  })
 }
 
 /**
@@ -284,6 +259,34 @@ function stageLabel(stage?: string): string {
 }
 
 /**
+ * 返回文档处理方式中文名称。
+ *
+ * @param document 知识文档
+ * @return 处理方式
+ */
+function processingLabel(document: KnowledgeDocument): string {
+  if (document.processingMode === 'QA') {
+    return '问答与提取'
+  }
+  return document.chunkStrategy === 'LEGACY_DEFAULT' ? '历史分块' : '分块存储'
+}
+
+/**
+ * 返回文档分块策略中文名称。
+ *
+ * @param strategy 分块策略
+ * @return 策略名称
+ */
+function strategyLabel(strategy?: KnowledgeDocument['chunkStrategy']): string {
+  return {
+    LEGACY_DEFAULT: '历史默认',
+    PARAGRAPH: '段落',
+    LENGTH: '长度',
+    DELIMITER: '指定分隔符',
+  }[strategy ?? 'LEGACY_DEFAULT']
+}
+
+/**
  * 将字节数格式化为紧凑文件大小。
  *
  * @param size 字节数
@@ -325,19 +328,31 @@ watch(knowledgeId, () => loadDocuments())
       <div>
         <span>DATASETS</span>
         <h1>数据集</h1>
-        <p>上传资料并观察解析、分片和索引处理状态。</p>
+        <p>导入资料并观察解析、分块、问答提取和索引处理状态。</p>
       </div>
-      <button
-        type="button"
-        data-testid="refresh-knowledge-button"
-        title="刷新文档状态"
-        aria-label="刷新文档状态"
-        :disabled="isRefreshing"
-        @click="refreshDocuments"
-      >
-        <RefreshCw :class="{ spin: isRefreshing }" :size="15" />
-        刷新
-      </button>
+      <div class="datasets-page__actions">
+        <button
+          type="button"
+          data-testid="refresh-knowledge-button"
+          title="刷新文档状态"
+          aria-label="刷新文档状态"
+          :disabled="isRefreshing"
+          @click="refreshDocuments"
+        >
+          <RefreshCw :class="{ spin: isRefreshing }" :size="15" />
+          刷新
+        </button>
+        <button
+          type="button"
+          class="datasets-page__import"
+          data-testid="knowledge-import-button"
+          :disabled="!canUpload"
+          @click="startImport"
+        >
+          <Plus :size="15" />
+          导入数据
+        </button>
+      </div>
     </header>
 
     <div
@@ -368,31 +383,12 @@ watch(knowledgeId, () => loadDocuments())
       </span>
     </div>
 
-    <form class="upload-form" data-testid="upload-form" @submit.prevent="uploadDocument">
-      <label>
-        <FileText :size="18" />
-        <span>
-          <strong>{{ selectedFile?.name ?? '选择文档' }}</strong>
-          <small>支持 MD、TXT、PDF、DOCX</small>
-        </span>
-        <input
-          ref="fileInput"
-          name="documentFile"
-          type="file"
-          accept=".md,.txt,.pdf,.docx,text/markdown,text/plain,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-          required
-          :disabled="!canUpload"
-          @change="selectFile"
-        />
-      </label>
-      <button type="submit" :disabled="isUploading || !selectedFile || !canUpload">
-        <LoaderCircle v-if="isUploading" class="spin" :size="15" />
-        <Upload v-else :size="15" />
-        {{ isUploading ? '上传中' : '上传文档' }}
-      </button>
-      <p v-if="!canUpload" class="upload-form__hint">已归档知识库不能继续上传文档。</p>
-      <p v-if="uploadError" class="datasets-page__error" role="alert">{{ uploadError }}</p>
-    </form>
+    <p v-if="!canUpload" class="datasets-page__hint">
+      已归档知识库不能继续导入文档。
+    </p>
+    <p v-if="importedMessage" class="datasets-page__success" role="status">
+      文件已进入正式处理队列，索引构建成功前继续使用当前活动版本。
+    </p>
 
     <p v-if="pageError" class="datasets-page__error" role="alert">{{ pageError }}</p>
 
@@ -413,8 +409,9 @@ watch(knowledgeId, () => loadDocuments())
           <tr>
             <th>文档</th>
             <th>大小</th>
+            <th>处理方式</th>
             <th>处理状态</th>
-            <th>分片</th>
+            <th>数据量</th>
             <th>索引版本</th>
             <th>更新时间</th>
             <th aria-label="操作" />
@@ -427,6 +424,10 @@ watch(knowledgeId, () => loadDocuments())
               <small>{{ document.contentType }}</small>
             </td>
             <td>{{ formatFileSize(document.contentSize) }}</td>
+            <td>
+              <strong>{{ processingLabel(document) }}</strong>
+              <small>{{ strategyLabel(document.chunkStrategy) }}</small>
+            </td>
             <td>
               <div
                 class="document-status"
@@ -465,7 +466,10 @@ watch(knowledgeId, () => loadDocuments())
                 </span>
               </div>
             </td>
-            <td>{{ document.chunkCount }}</td>
+            <td>
+              <strong>{{ document.chunkCount }} 分片</strong>
+              <small v-if="document.qaPairCount">{{ document.qaPairCount }} 个问答</small>
+            </td>
             <td>{{ document.activeIndexVersion ? `v${document.activeIndexVersion}` : '-' }}</td>
             <td>{{ formatUpdatedAt(document.updatedAt) }}</td>
             <td class="row-actions">
@@ -546,7 +550,6 @@ watch(knowledgeId, () => loadDocuments())
 }
 
 .datasets-page__header button,
-.upload-form > button,
 .row-actions button {
   min-height: 34px;
   display: inline-flex;
@@ -560,6 +563,17 @@ watch(knowledgeId, () => loadDocuments())
   border-radius: 6px;
   font-size: 9px;
   font-weight: 750;
+}
+
+.datasets-page__actions {
+  display: flex;
+  gap: 8px;
+}
+
+.datasets-page__header .datasets-page__import {
+  color: #ffffff;
+  background: var(--color-accent-strong);
+  border-color: var(--color-accent-strong);
 }
 
 .rebuild-status {
@@ -593,69 +607,19 @@ watch(knowledgeId, () => loadDocuments())
   font-size: 9px;
 }
 
-.upload-form {
-  display: grid;
-  grid-template-columns: minmax(260px, 1fr) auto;
-  gap: 10px;
-  margin: 16px 0;
-}
-
-.upload-form > label {
-  min-height: 50px;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 12px;
-  color: var(--color-muted);
-  background: #ffffff;
-  border: 1px dashed #b8c2d1;
-  border-radius: 6px;
-  cursor: pointer;
-}
-
-.upload-form label > span {
-  min-width: 0;
-  flex: 1;
-}
-
-.upload-form strong,
-.upload-form small {
-  display: block;
-}
-
-.upload-form strong {
-  overflow: hidden;
-  color: var(--color-ink);
-  font-size: 10px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.upload-form small {
-  margin-top: 3px;
-  font-size: 9px;
-}
-
-.upload-form input {
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  opacity: 0;
-}
-
-.upload-form > button {
-  align-self: stretch;
-  color: #ffffff;
-  background: var(--color-accent-strong);
-  border-color: var(--color-accent-strong);
-}
-
-.upload-form__hint,
+.datasets-page__hint,
+.datasets-page__success,
 .datasets-page__error {
-  grid-column: 1 / -1;
-  margin: 0;
+  margin: 14px 0 0;
   color: var(--color-muted);
   font-size: 9px;
+}
+
+.datasets-page__success {
+  padding: 9px 11px;
+  color: #17685f;
+  background: #eaf7f4;
+  border-left: 3px solid #35a58f;
 }
 
 .datasets-page__error {
@@ -772,8 +736,8 @@ td > small {
     display: none;
   }
 
-  .upload-form {
-    grid-template-columns: 1fr;
+  .datasets-page__actions button {
+    padding: 0 8px;
   }
 }
 </style>

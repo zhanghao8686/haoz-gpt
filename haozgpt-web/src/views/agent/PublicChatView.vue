@@ -9,6 +9,8 @@ import {
 import { apiErrorMessage, apiRequest } from '../../api'
 import ChatComposer from '../../components/chat/ChatComposer.vue'
 import ChatMessageList from '../../components/chat/ChatMessageList.vue'
+import CitationSourceDrawer from '../../components/chat/CitationSourceDrawer.vue'
+import RunDetailDrawer from '../../components/chat/RunDetailDrawer.vue'
 import RunTransparencyPanel from '../../components/chat/RunTransparencyPanel.vue'
 import {
   citationElementId,
@@ -24,6 +26,12 @@ interface PublicAgent {
   name: string
   description?: string
   versionNo: number
+  openingMessage?: string
+  suggestedQuestions: string[]
+}
+
+interface PublicAgentResponse extends Omit<PublicAgent, 'suggestedQuestions'> {
+  suggestedQuestions?: unknown
 }
 
 const props = defineProps<{
@@ -36,6 +44,8 @@ const draftMessage = ref('')
 const pageError = ref('')
 const isLoading = ref(true)
 const runPanelOpen = ref(false)
+const runDetailOpen = ref(false)
+const sourceCitation = ref<ChatCitation>()
 const runner = useAgentRun()
 const sessionId = createPublicSessionId()
 let messageSequence = 0
@@ -52,15 +62,34 @@ function createPublicSessionId(): string {
 }
 
 /**
+ * 兼容旧发布快照中缺少预设问题的情况。
+ *
+ * @param response 公开 Agent 原始响应
+ * @return 可直接供页面使用的公开 Agent
+ */
+function normalizePublicAgent(response: PublicAgentResponse): PublicAgent {
+  const suggestedQuestions = Array.isArray(response.suggestedQuestions)
+    ? response.suggestedQuestions.filter(
+      (question): question is string => typeof question === 'string',
+    ).map(question => question.trim()).filter(Boolean)
+    : []
+  return {
+    ...response,
+    suggestedQuestions,
+  }
+}
+
+/**
  * 查询公开 Agent 的名称和发布版本。
  */
 async function loadPublicAgent(): Promise<void> {
   isLoading.value = true
   pageError.value = ''
   try {
-    publicAgent.value = await apiRequest<PublicAgent>(
+    const response = await apiRequest<PublicAgentResponse>(
       `/api/public/v1/chat/${props.agentId}`,
     )
+    publicAgent.value = normalizePublicAgent(response)
   } catch (error) {
     pageError.value = apiErrorMessage(error, '无法连接公开聊天服务')
   } finally {
@@ -89,6 +118,8 @@ async function sendMessage(content: string): Promise<void> {
   const assistantMessage = createAssistantMessage(`public-assistant-${messageSequence}`)
   messages.value.push(userMessage, assistantMessage)
   const reactiveAssistantMessage = messages.value[messages.value.length - 1]
+  sourceCitation.value = undefined
+  runDetailOpen.value = false
 
   await runner.start({
     endpoint: `/api/public/v1/chat/${props.agentId}/runs`,
@@ -115,6 +146,15 @@ async function retryMessage(messageId: string): Promise<void> {
 }
 
 /**
+ * 使用公开 Agent 预设问题开始对话。
+ *
+ * @param question 预设问题
+ */
+async function sendSuggestedQuestion(question: string): Promise<void> {
+  await sendMessage(question)
+}
+
+/**
  * 打开运行详情并定位当前引用。
  *
  * @param citation 回答引用
@@ -125,6 +165,7 @@ async function selectRunCitation(citation: ChatCitation, messageId: string): Pro
   if (message) {
     runner.restore(message)
   }
+  sourceCitation.value = citation
   runPanelOpen.value = true
   await nextTick()
   const target = document.getElementById(citationElementId('run-panel', citation))
@@ -145,6 +186,7 @@ async function selectMessageCitation(citation: ChatCitation): Promise<void> {
   if (!message) {
     return
   }
+  sourceCitation.value = citation
   runPanelOpen.value = false
   await nextTick()
   const target = document.getElementById(
@@ -196,10 +238,26 @@ onBeforeUnmount(runner.stop)
         <ChatMessageList
           :messages="messages"
           :empty-title="publicAgent.name"
-          :empty-description="publicAgent.description || '向我发送一条消息开始对话。'"
+          :empty-description="publicAgent.openingMessage
+            || publicAgent.description
+            || '向我发送一条消息开始对话。'"
           @retry="retryMessage"
           @select-citation="selectRunCitation"
         />
+        <div
+          v-if="!messages.length && publicAgent.suggestedQuestions.length"
+          class="public-chat__suggestions"
+        >
+          <button
+            v-for="(question, index) in publicAgent.suggestedQuestions"
+            :key="question"
+            type="button"
+            :data-testid="`suggested-question-${index}`"
+            @click="sendSuggestedQuestion(question)"
+          >
+            {{ question }}
+          </button>
+        </div>
         <ChatComposer
           v-model="draftMessage"
           :running="runner.isRunning.value"
@@ -211,7 +269,19 @@ onBeforeUnmount(runner.stop)
         :run="runner.run"
         :open="runPanelOpen"
         @close="runPanelOpen = false"
+        @open-detail="runDetailOpen = true"
         @select-citation="selectMessageCitation"
+      />
+      <CitationSourceDrawer
+        :citation="sourceCitation"
+        :open="Boolean(sourceCitation)"
+        @close="sourceCitation = undefined"
+      />
+      <RunDetailDrawer
+        :run="runner.run"
+        :run-id="runner.run.runId"
+        :open="runDetailOpen"
+        @close="runDetailOpen = false"
       />
     </div>
   </main>

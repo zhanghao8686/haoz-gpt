@@ -1,6 +1,9 @@
 package com.haozgpt.module.knowledge.service;
 
 import com.haozgpt.ai.core.ModelClientRegistry;
+import com.haozgpt.ai.core.model.ChatMessage;
+import com.haozgpt.ai.core.model.ChatRequest;
+import com.haozgpt.ai.core.model.ChatResult;
 import com.haozgpt.ai.core.model.EmbeddingItem;
 import com.haozgpt.ai.core.model.EmbeddingRequest;
 import com.haozgpt.ai.core.model.ModelCapability;
@@ -103,6 +106,20 @@ public class KnowledgeModelInvoker {
             }
         }
         return result.items();
+    }
+
+    /**
+     * 调用指定的对话模型。
+     *
+     * @param modelConfigId 对话模型配置主键
+     * @param messages 对话消息
+     * @return 模型对话结果
+     */
+    public ChatResult chat(long modelConfigId, List<ChatMessage> messages) {
+        ModelRuntimeConfiguration runtime = requireCapability(modelConfigId, "CHAT");
+        return modelClientRegistry
+                .chat(ProviderType.valueOf(runtime.providerType()))
+                .chat(toClientConfig(runtime), new ChatRequest(messages));
     }
 
     /**

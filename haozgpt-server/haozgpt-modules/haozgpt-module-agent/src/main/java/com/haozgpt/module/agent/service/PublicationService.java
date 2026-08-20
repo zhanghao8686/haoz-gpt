@@ -17,7 +17,9 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 @Service
 public class PublicationService {
@@ -331,7 +333,14 @@ public class PublicationService {
      */
     private AgentExecutionSnapshot readSnapshot(String snapshotJson) {
         try {
-            return objectMapper.readValue(snapshotJson, AgentExecutionSnapshot.class);
+            JsonNode snapshot = objectMapper.readTree(snapshotJson);
+            if (snapshot instanceof ObjectNode object
+                    && !object.hasNonNull("definitionVersion")) {
+                object.put(
+                        "definitionVersion",
+                        object.path("workflowVersion").asLong());
+            }
+            return objectMapper.treeToValue(snapshot, AgentExecutionSnapshot.class);
         } catch (JacksonException exception) {
             throw new IllegalStateException("数据库中的发布快照无效", exception);
         }
@@ -355,7 +364,11 @@ public class PublicationService {
                 publication.versionNo(),
                 publication.draftWorkflowVersion(),
                 publication.status(),
-                publication.publishedAt());
+                publication.publishedAt(),
+                snapshot.agentType(),
+                snapshot.conversationExperience().openingMessage(),
+                snapshot.conversationExperience().suggestedQuestions(),
+                snapshot.definitionVersion());
     }
 
     /**
@@ -410,7 +423,11 @@ public class PublicationService {
             long versionNo,
             long draftWorkflowVersion,
             String status,
-            Instant publishedAt) {
+            Instant publishedAt,
+            String agentType,
+            String openingMessage,
+            List<String> suggestedQuestions,
+            long draftVersion) {
     }
 
     public record PublishedExecution(

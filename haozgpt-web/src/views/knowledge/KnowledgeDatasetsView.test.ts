@@ -1,5 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { ref } from 'vue'
+import { defineComponent, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import KnowledgeDatasetsView from './KnowledgeDatasetsView.vue'
@@ -150,36 +150,23 @@ describe('知识库数据集页面', () => {
     wrapper.unmount()
   })
 
-  it('使用 multipart 上传并自动轮询处理中的文档', async () => {
-    vi.useFakeTimers()
-    fetchMock
-      .mockResolvedValueOnce(response(200, []))
-      .mockResolvedValueOnce(response(201, {
-        id: 3,
-        knowledgeBaseId: 7,
-        fileName: 'guide.md',
-        contentType: 'text/markdown',
-        contentSize: 12,
-        processingStatus: 'PENDING',
-        retryable: false,
-        chunkCount: 0,
-        updatedAt: '2026-08-18T08:40:00Z',
-      }))
-      .mockResolvedValueOnce(response(200, [{
-        id: 3,
-        knowledgeBaseId: 7,
-        fileName: 'guide.md',
-        contentType: 'text/markdown',
-        contentSize: 12,
-        processingStatus: 'AVAILABLE',
-        retryable: false,
-        activeIndexVersion: 4,
-        chunkCount: 6,
-        updatedAt: '2026-08-18T08:41:00Z',
-      }]))
+  it('使用新的四步导入入口，不再直接调用旧单文件上传接口', async () => {
+    fetchMock.mockResolvedValueOnce(response(200, []))
+    const EmptyImportView = defineComponent({ template: '<div>导入向导</div>' })
     const router = createRouter({
       history: createMemoryHistory(),
-      routes: [{ path: '/knowledge/:knowledgeId/datasets', component: KnowledgeDatasetsView }],
+      routes: [
+        {
+          path: '/knowledge/:knowledgeId/datasets',
+          name: 'knowledge-datasets',
+          component: KnowledgeDatasetsView,
+        },
+        {
+          path: '/knowledge/:knowledgeId/datasets/import',
+          name: 'knowledge-import-start',
+          component: EmptyImportView,
+        },
+      ],
     })
     await router.push('/knowledge/7/datasets')
     const knowledge = ref<KnowledgeBase>({
@@ -203,34 +190,11 @@ describe('知识库数据集页面', () => {
     })
     await flushPromises()
 
-    const file = new File(['# 使用说明'], 'guide.md', { type: 'text/markdown' })
-    const fileInput = wrapper.get('input[name="documentFile"]')
-    Object.defineProperty(fileInput.element, 'files', {
-      configurable: true,
-      value: [file],
-    })
-    await fileInput.trigger('change')
-    await wrapper.get('[data-testid="upload-form"]').trigger('submit')
+    await wrapper.get('[data-testid="knowledge-import-button"]').trigger('click')
     await flushPromises()
-
-    const [path, options] = fetchMock.mock.calls.at(1) ?? []
-    expect(path).toBe('/api/admin/v1/knowledge-bases/7/documents')
-    expect(options).toEqual(expect.objectContaining({
-      credentials: 'include',
-      method: 'POST',
-    }))
-    expect(options?.headers).toBeUndefined()
-    expect(options?.body).toBeInstanceOf(FormData)
-    expect((options?.body as FormData).get('file')).toBe(file)
-    expect(wrapper.get('[data-testid="document-status-3"]').text()).toContain('待处理')
-
-    await vi.advanceTimersByTimeAsync(3000)
-    await flushPromises()
-
-    expect(fetchMock).toHaveBeenCalledTimes(3)
-    expect(wrapper.get('[data-testid="document-status-3"]').text()).toContain('可用')
-    expect(wrapper.text()).toContain('6')
-    expect(wrapper.text()).toContain('v4')
+    expect(router.currentRoute.value.name).toBe('knowledge-import-start')
+    expect(router.currentRoute.value.fullPath).toBe('/knowledge/7/datasets/import')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
     wrapper.unmount()
   })
 

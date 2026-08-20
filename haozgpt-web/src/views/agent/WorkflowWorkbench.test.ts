@@ -32,6 +32,7 @@ const customerAgent: AgentDraft = {
   id: 3,
   name: '客服助手',
   status: 'DRAFT',
+  agentType: 'WORKFLOW',
   modelConfigId: 7,
   systemPrompt: '只根据可靠信息回答',
   draftVersion: 1,

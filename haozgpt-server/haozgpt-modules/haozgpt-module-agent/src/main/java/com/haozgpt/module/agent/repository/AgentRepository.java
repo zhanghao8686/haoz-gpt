@@ -29,14 +29,28 @@ public class AgentRepository {
      * @return Agent 记录
      */
     public List<AgentRecord> findAllAgents() {
+        return findAllAgents(null);
+    }
+
+    /**
+     * 按 Agent 类型查询全部草稿。
+     *
+     * @param agentType Agent 类型，可为空
+     * @return Agent 记录
+     */
+    public List<AgentRecord> findAllAgents(String agentType) {
         return jdbcClient.sql(
                         """
-                        SELECT id, name, description, status, model_config_id,
+                        SELECT id, name, description, status, agent_type,
+                               model_config_id,
                                system_prompt, draft_version, updated_at
                         FROM agent_definition
                         WHERE status = 'DRAFT'
+                          AND (CAST(:agentType AS VARCHAR(16)) IS NULL
+                               OR agent_type = CAST(:agentType AS VARCHAR(16)))
                         ORDER BY id DESC
                         """)
+                .param("agentType", agentType)
                 .query(this::mapAgent)
                 .list();
     }
@@ -50,7 +64,8 @@ public class AgentRepository {
     public Optional<AgentRecord> findAgent(long agentId) {
         return jdbcClient.sql(
                         """
-                        SELECT id, name, description, status, model_config_id,
+                        SELECT id, name, description, status, agent_type,
+                               model_config_id,
                                system_prompt, draft_version, updated_at
                         FROM agent_definition
                         WHERE id = :agentId
@@ -88,11 +103,11 @@ public class AgentRepository {
         return jdbcClient.sql(
                         """
                         INSERT INTO agent_definition (
-                            name, description, status, model_config_id,
+                            name, description, status, agent_type, model_config_id,
                             system_prompt, draft_version
                         )
                         VALUES (
-                            :name, :description, :status, :modelConfigId,
+                            :name, :description, :status, :agentType, :modelConfigId,
                             :systemPrompt, :draftVersion
                         )
                         RETURNING id
@@ -100,6 +115,7 @@ public class AgentRepository {
                 .param("name", agent.name())
                 .param("description", agent.description())
                 .param("status", agent.status())
+                .param("agentType", agent.agentType())
                 .param("modelConfigId", agent.modelConfigId())
                 .param("systemPrompt", agent.systemPrompt())
                 .param("draftVersion", agent.draftVersion())
@@ -300,6 +316,7 @@ public class AgentRepository {
                 resultSet.getString("name"),
                 resultSet.getString("description"),
                 resultSet.getString("status"),
+                resultSet.getString("agent_type"),
                 resultSet.getLong("model_config_id"),
                 resultSet.getString("system_prompt"),
                 resultSet.getLong("draft_version"),
@@ -326,10 +343,44 @@ public class AgentRepository {
             String name,
             String description,
             String status,
+            String agentType,
             long modelConfigId,
             String systemPrompt,
             long draftVersion,
             OffsetDateTime updatedAt) {
+
+        /**
+         * 兼容旧测试和内部调用，旧记录按工作流 Agent 处理。
+         *
+         * @param id Agent 主键
+         * @param name Agent 名称
+         * @param description Agent 说明
+         * @param status Agent 状态
+         * @param modelConfigId 模型主键
+         * @param systemPrompt 系统提示词
+         * @param draftVersion 草稿版本
+         * @param updatedAt 更新时间
+         */
+        public AgentRecord(
+                Long id,
+                String name,
+                String description,
+                String status,
+                long modelConfigId,
+                String systemPrompt,
+                long draftVersion,
+                OffsetDateTime updatedAt) {
+            this(
+                    id,
+                    name,
+                    description,
+                    status,
+                    "WORKFLOW",
+                    modelConfigId,
+                    systemPrompt,
+                    draftVersion,
+                    updatedAt);
+        }
     }
 
     public record WorkflowRecord(

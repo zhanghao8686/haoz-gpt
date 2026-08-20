@@ -163,17 +163,57 @@ test('@compose 真实服务完成平台闭环、公开聊天和开放 API 调用
   const knowledgeBaseId = await knowledgeBaseIdPromise
   await expect(page).toHaveURL(new RegExp(`/knowledge/${knowledgeBaseId}/datasets$`))
 
-  await page.locator('input[name="documentFile"]').setInputFiles({
+  const importBatchIdPromise = createdId(
+    page,
+    `/api/admin/v1/knowledge-bases/${knowledgeBaseId}/import-batches`,
+  )
+  await page.getByTestId('knowledge-import-button').click()
+  const importBatchId = await importBatchIdPromise
+  await expect(page).toHaveURL(
+    new RegExp(`/knowledge/${knowledgeBaseId}/datasets/import/${importBatchId}/files$`),
+  )
+
+  await page.getByTestId('knowledge-import-file-input').setInputFiles({
     name: 'acceptance.md',
     mimeType: 'text/markdown',
     buffer: Buffer.from('# HaozGPT\n\n真实全栈验收文档。'),
   })
-  const documentIdPromise = createdId(
-    page,
-    `/api/admin/v1/knowledge-bases/${knowledgeBaseId}/documents`,
+  const stagedFilesResponse = page.waitForResponse((candidate) =>
+    candidate.request().method() === 'POST'
+    && new URL(candidate.url()).pathname
+      === `/api/admin/v1/knowledge-import-batches/${importBatchId}/files`,
   )
-  await page.getByTestId('upload-form').getByRole('button', { name: '上传文档' }).click()
-  const documentId = await documentIdPromise
+  await page.getByTestId('upload-import-files').click()
+  expect((await stagedFilesResponse).ok()).toBe(true)
+  await expect(page.getByRole('row').filter({ hasText: 'acceptance.md' })).toContainText('已通过')
+
+  await page.getByTestId('files-next-button').click()
+  await page.getByTestId('processing-mode-chunk').check()
+  await page.getByTestId('chunk-strategy-paragraph').check()
+  await page.locator('input[name="maxTokens"]').fill('500')
+  await page.locator('input[name="overlapTokens"]').fill('50')
+  await page.getByTestId('parameters-next-button').click()
+  await expect(page).toHaveURL(
+    new RegExp(`/knowledge/${knowledgeBaseId}/datasets/import/${importBatchId}/preview$`),
+  )
+  await expect(page.getByTestId('preview-next-button')).toBeEnabled({ timeout: 90_000 })
+  await expect(page.getByText('真实全栈验收文档。')).toBeVisible()
+
+  await page.getByTestId('preview-next-button').click()
+  const confirmationResponsePromise = page.waitForResponse((candidate) =>
+    candidate.request().method() === 'POST'
+    && new URL(candidate.url()).pathname
+      === `/api/admin/v1/knowledge-import-batches/${importBatchId}/confirm`,
+  )
+  await page.getByTestId('confirm-import-button').click()
+  const confirmationResponse = await confirmationResponsePromise
+  expect(confirmationResponse.ok()).toBe(true)
+  const confirmation = await confirmationResponse.json() as { documentIds?: unknown }
+  expect(Array.isArray(confirmation.documentIds)).toBe(true)
+  const confirmedDocumentId = (confirmation.documentIds as unknown[])[0]
+  expect(typeof confirmedDocumentId).toBe('number')
+  const documentId = confirmedDocumentId as number
+  await expect(page).toHaveURL(new RegExp(`/knowledge/${knowledgeBaseId}/datasets\\?imported=1$`))
   await waitForDocumentAvailable(page, knowledgeBaseId, documentId)
 
   await page.getByTestId('knowledge-nav-search').click()
@@ -184,6 +224,7 @@ test('@compose 真实服务完成平台闭环、公开聊天和开放 API 调用
 
   await page.getByTestId('nav-workbench').click()
   await page.locator('.workbench-home__actions').getByRole('link', { name: '创建 Agent' }).click()
+  await page.getByTestId('agent-type-conversation').click()
   const agentForm = page.getByTestId('agent-create-form')
   await agentForm.locator('input[name="agentName"]').fill('验收助手')
   await agentForm.locator('input[name="agentDescription"]').fill('真实服务主流程')
@@ -193,98 +234,23 @@ test('@compose 真实服务完成平台闭环、公开聊天和开放 API 调用
   const agentIdPromise = createdId(page, '/api/admin/v1/agents')
   await agentForm.getByRole('button', { name: '创建并继续配置' }).click()
   const agentId = await agentIdPromise
-  await expect(page).toHaveURL(new RegExp(`/workbench/agents/${agentId}/settings$`))
+  await expect(page).toHaveURL(new RegExp(`/workbench/agents/${agentId}/conversation`))
 
-  const workflowResponse = await page.context().request.post(
-    `/api/admin/v1/agents/${agentId}/workflow-drafts`,
-    {
-      headers: {
-        Origin: process.env.HAOZGPT_E2E_BASE_URL ?? '',
-      },
-      data: {
-        workflow: {
-          schemaVersion: 1,
-          nodes: [
-            {
-              id: 'start',
-              type: 'START',
-              name: '流程开始',
-              position: { x: 90, y: 270 },
-              config: {},
-            },
-            {
-              id: 'knowledge',
-              type: 'KNOWLEDGE',
-              name: '知识库检索',
-              position: { x: 390, y: 270 },
-              config: {
-                knowledgeBaseIds: [knowledgeBaseId],
-                retrievalMode: 'HYBRID',
-                queryOptimization: true,
-                citationTokenBudget: 3000,
-              },
-            },
-            {
-              id: 'llm',
-              type: 'LLM',
-              name: '生成回答',
-              position: { x: 690, y: 270 },
-              config: {
-                modelConfigId: chatModelId,
-                prompt: '根据知识库上下文回答。',
-                stream: true,
-              },
-            },
-            {
-              id: 'end',
-              type: 'END',
-              name: '回复用户',
-              position: { x: 990, y: 270 },
-              config: {
-                outputTemplate: '{{llm.output}}',
-              },
-            },
-          ],
-          edges: [
-            {
-              id: 'edge-start-knowledge',
-              sourceNodeId: 'start',
-              sourcePort: 'output',
-              targetNodeId: 'knowledge',
-              targetPort: 'input',
-            },
-            {
-              id: 'edge-knowledge-llm',
-              sourceNodeId: 'knowledge',
-              sourcePort: 'output',
-              targetNodeId: 'llm',
-              targetPort: 'input',
-            },
-            {
-              id: 'edge-llm-end',
-              sourceNodeId: 'llm',
-              sourcePort: 'output',
-              targetNodeId: 'end',
-              targetPort: 'input',
-            },
-          ],
-        },
-      },
-    },
-  )
-  expect(workflowResponse.status()).toBe(201)
-
-  await page.getByTestId('agent-nav-workflow').click()
-  await expect(page).toHaveURL(new RegExp(`/workbench/agents/${agentId}/workflow$`))
-  await expect(page.getByText('草稿 v1')).toBeVisible()
-  await expect(page.getByTestId('save-workflow-button')).toBeVisible()
-
-  await page.getByTestId('agent-nav-debug').click()
-  await page.getByLabel('输入消息').fill('请测试停止生成')
-  await page.getByRole('button', { name: '发送消息' }).click()
-  await expect(page.locator('.chat-markdown').last()).toHaveText('真实全栈')
-  await page.getByRole('button', { name: '停止生成' }).click()
-  await expect(page.getByText('已停止生成')).toBeVisible()
+  const conversationConfiguration = page.getByTestId('conversation-config-form')
+  await conversationConfiguration.locator('textarea[name="conversationDescription"]')
+    .fill('真实服务对话 Agent 主流程')
+  await conversationConfiguration.locator('textarea[name="conversationOpeningMessage"]')
+    .fill('你好，我可以根据验收知识库回答问题。')
+  await conversationConfiguration.getByRole('button', { name: '增加预设问题' }).click()
+  await conversationConfiguration.locator('input[name="suggestedQuestion-0"]')
+    .fill('如何使用知识库？')
+  await conversationConfiguration.locator('input[name="conversationMinimumRelevance"]')
+    .fill('0.5')
+  await conversationConfiguration.locator('input[name="conversationCitationTokenBudget"]')
+    .fill('1800')
+  await conversationConfiguration.locator('input[name="conversationQueryOptimization"]').check()
+  await conversationConfiguration.getByRole('button', { name: '保存配置' }).click()
+  await expect(page.getByText(/已保存草稿 v\d+/)).toBeVisible()
 
   await page.getByLabel('输入消息').fill('请返回验收结果')
   await page.getByRole('button', { name: '发送消息' }).click()
@@ -294,8 +260,24 @@ test('@compose 真实服务完成平台闭环、公开聊天和开放 API 调用
   await expect(page.getByTestId('run-panel')).toContainText('运行完成')
   await expect(page.getByTestId('run-panel')).toContainText('检索知识')
 
-  await page.getByTestId('agent-nav-publish').click()
-  await page.getByRole('button', { name: '发布当前草稿' }).click()
+  await page.getByRole('article')
+    .filter({ hasText: '真实全栈回答' })
+    .getByRole('button', { name: /acceptance\.md/ })
+    .click()
+  await expect(page.getByTestId('citation-source-drawer')).toContainText('acceptance.md')
+  await page.getByTestId('citation-source-drawer')
+    .getByRole('button', { name: '关闭引用来源' })
+    .click()
+
+  await page.getByTestId('open-run-detail').click()
+  await expect(page.getByTestId('run-detail-drawer')).toContainText('完整执行记录')
+  await page.getByTestId('run-detail-drawer')
+    .getByRole('button', { name: '关闭运行详情' })
+    .click()
+
+  await page.getByTestId('save-and-publish-conversation').click()
+  await expect(page.getByText(/已发布 v\d+/)).toBeVisible()
+  await page.getByRole('button', { name: '发布管理' }).click()
   await expect(page.getByText('线上版本 v1')).toBeVisible()
   await page.getByLabel('Token 名称').fill('Compose 验收 Token')
   await page.getByTestId('api-token-form').getByRole('button', { name: '创建 Token' }).click()
@@ -316,6 +298,20 @@ test('@compose 真实服务完成平台闭环、公开聊天和开放 API 调用
   await expect(page.getByText('真实全栈回答', { exact: true }).first()).toBeVisible()
   await expect(page.getByText('acceptance.md', { exact: true }).first()).toBeVisible()
   await expect(page.getByTestId('run-panel')).toContainText('运行完成')
+
+  await page.getByRole('article')
+    .filter({ hasText: '真实全栈回答' })
+    .getByRole('button', { name: /acceptance\.md/ })
+    .click()
+  await expect(page.getByTestId('citation-source-drawer')).toContainText('acceptance.md')
+  await page.getByTestId('citation-source-drawer')
+    .getByRole('button', { name: '关闭引用来源' })
+    .click()
+  await page.getByTestId('open-run-detail').click()
+  await expect(page.getByTestId('run-detail-drawer')).toContainText('完整执行记录')
+  await page.getByTestId('run-detail-drawer')
+    .getByRole('button', { name: '关闭运行详情' })
+    .click()
 
   await page.reload()
   await expect(page).toHaveURL(new RegExp(`/portal/chats/${conversationId}$`))

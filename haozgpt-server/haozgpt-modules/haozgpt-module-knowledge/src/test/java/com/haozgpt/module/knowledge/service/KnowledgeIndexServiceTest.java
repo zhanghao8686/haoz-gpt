@@ -9,11 +9,15 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.haozgpt.module.knowledge.repository.KnowledgeIndexRepository;
 import com.haozgpt.module.knowledge.repository.KnowledgeIndexRepository.IndexInput;
+import com.haozgpt.module.knowledge.repository.KnowledgeImportJobRepository;
+import com.haozgpt.module.knowledge.repository.KnowledgeImportJobRepository.ImportJob;
+import com.haozgpt.module.knowledge.repository.KnowledgeImportRepository.ConfirmedBuild;
 import com.haozgpt.module.knowledge.repository.KnowledgeJobRepository;
 import com.haozgpt.module.knowledge.repository.KnowledgeJobRepository.KnowledgeJob;
 import com.haozgpt.vector.core.model.VectorRecord;
@@ -28,6 +32,8 @@ class KnowledgeIndexServiceTest {
 
     private final KnowledgeIndexRepository repository = mock(KnowledgeIndexRepository.class);
     private final KnowledgeJobRepository jobRepository = mock(KnowledgeJobRepository.class);
+    private final KnowledgeImportJobRepository importJobRepository =
+            mock(KnowledgeImportJobRepository.class);
     private final KnowledgeModelInvoker modelInvoker = mock(KnowledgeModelInvoker.class);
     private final VectorStore vectorStore = mock(VectorStore.class);
     private final KnowledgeJob job = new KnowledgeJob(
@@ -43,10 +49,26 @@ class KnowledgeIndexServiceTest {
             "worker-a",
             null,
             null);
+    private final ImportJob importJob = new ImportJob(
+            19L,
+            51L,
+            null,
+            2L,
+            "CONFIRM_BUILD",
+            "RUNNING",
+            "INDEXING",
+            1,
+            Instant.now(),
+            Instant.now().plusSeconds(300),
+            "worker-import",
+            null);
+    private final ConfirmedBuild importBuild =
+            new ConfirmedBuild(51L, 7L, 6L, false);
     private final KnowledgeIndexService service =
             new KnowledgeIndexService(
                     repository,
                     jobRepository,
+                    importJobRepository,
                     modelInvoker,
                     vectorStore);
 
@@ -64,6 +86,19 @@ class KnowledgeIndexServiceTest {
             return null;
         }).when(repository).executeVectorWrite(
                 eq(job),
+                anyList(),
+                any(Runnable.class));
+        doAnswer(invocation -> {
+            invocation.<Runnable>getArgument(1).run();
+            return null;
+        }).when(importJobRepository).executeWithLease(
+                eq(importJob),
+                any(Runnable.class));
+        doAnswer(invocation -> {
+            invocation.<Runnable>getArgument(2).run();
+            return null;
+        }).when(repository).executeImportVectorWrite(
+                eq(importJob),
                 anyList(),
                 any(Runnable.class));
     }
@@ -131,6 +166,76 @@ class KnowledgeIndexServiceTest {
         verify(repository).executeVectorWrite(
                 eq(job),
                 eq(List.of(91L)),
+                any(Runnable.class));
+    }
+
+    /**
+     * 验证整批导入先清理目标版本，并为全部检索索引写入向量。
+     */
+    @Test
+    void buildsVectorsForEveryImportIndexAfterClearingTargetVersion() {
+        when(vectorStore.dimension()).thenReturn(1024);
+        when(repository.prepareImportVersion(importJob, 51L, 7L, 6L, 1024))
+                .thenReturn(List.of(
+                        new IndexInput(101L, "来源正文", 8L),
+                        new IndexInput(102L, "登录失败怎么办？", 8L),
+                        new IndexInput(103L, "请先检查账号状态。", 8L)));
+        when(modelInvoker.embed(
+                        8L,
+                        List.of("来源正文", "登录失败怎么办？", "请先检查账号状态。")))
+                .thenReturn(List.of(
+                        java.util.Collections.nCopies(1024, 0.1),
+                        java.util.Collections.nCopies(1024, 0.2),
+                        java.util.Collections.nCopies(1024, 0.3)));
+
+        service.buildImportBatch(importBuild, importJob, () -> true);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<VectorRecord>> records = ArgumentCaptor.forClass(List.class);
+        verify(vectorStore).upsert(records.capture());
+        assertThat(records.getValue())
+                .extracting(VectorRecord::recordId)
+                .containsExactly(101L, 102L, 103L);
+        assertThat(records.getValue())
+                .extracting(VectorRecord::indexVersion)
+                .containsOnly(6L);
+        var ordered = inOrder(vectorStore, repository, modelInvoker);
+        ordered.verify(vectorStore).deleteVersion("KNOWLEDGE", 7L, 6L);
+        ordered.verify(repository)
+                .prepareImportVersion(importJob, 51L, 7L, 6L, 1024);
+        ordered.verify(modelInvoker).embed(
+                8L,
+                List.of("来源正文", "登录失败怎么办？", "请先检查账号状态。"));
+        ordered.verify(repository).executeImportVectorWrite(
+                eq(importJob),
+                eq(List.of(101L, 102L, 103L)),
+                any(Runnable.class));
+    }
+
+    /**
+     * 验证整批向量失败后重试会再次清理目标版本，只写入成功重试结果。
+     */
+    @Test
+    void clearsTargetImportVectorsAgainBeforeSuccessfulRetry() {
+        when(vectorStore.dimension()).thenReturn(1024);
+        when(repository.prepareImportVersion(importJob, 51L, 7L, 6L, 1024))
+                .thenReturn(List.of(new IndexInput(101L, "来源正文", 8L)));
+        when(modelInvoker.embed(8L, List.of("来源正文")))
+                .thenThrow(new IllegalStateException("Embedding 服务不可用"))
+                .thenReturn(List.of(java.util.Collections.nCopies(1024, 0.1)));
+
+        assertThatThrownBy(() ->
+                        service.buildImportBatch(importBuild, importJob, () -> true))
+                .hasMessageContaining("Embedding");
+
+        service.buildImportBatch(importBuild, importJob, () -> true);
+
+        verify(vectorStore, times(2))
+                .deleteVersion("KNOWLEDGE", 7L, 6L);
+        verify(vectorStore, times(1)).upsert(any());
+        verify(repository, times(1)).executeImportVectorWrite(
+                eq(importJob),
+                eq(List.of(101L)),
                 any(Runnable.class));
     }
 }

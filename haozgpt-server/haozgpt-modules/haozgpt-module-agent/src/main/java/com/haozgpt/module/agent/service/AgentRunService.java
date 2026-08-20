@@ -1,6 +1,7 @@
 package com.haozgpt.module.agent.service;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.haozgpt.ai.core.model.ChatResult;
 import com.haozgpt.ai.core.model.ChatMessage;
 import com.haozgpt.module.agent.repository.AgentRunRepository;
 import com.haozgpt.module.agent.repository.entity.AgentMessageEntity;
@@ -49,6 +50,8 @@ import tools.jackson.databind.node.ObjectNode;
 
 @Service
 public class AgentRunService {
+
+    private static final int CITATION_PREVIEW_MAX_CHARACTERS = 500;
 
     private static final long SSE_TIMEOUT_MILLIS = Duration.ofMinutes(11).toMillis();
     private static final int RECENT_CONVERSATION_LIMIT = 6;
@@ -140,6 +143,57 @@ public class AgentRunService {
     }
 
     /**
+     * 使用持久化调试会话启动当前草稿运行。
+     *
+     * @param agentId Agent 主键
+     * @param conversationId 调试会话主键
+     * @param message 用户消息
+     * @param sessionId 服务端会话标识
+     * @param requestId 请求标识
+     * @return SSE 发送器
+     */
+    public SseEmitter startDebugConversationRun(
+            long agentId,
+            long conversationId,
+            String message,
+            String sessionId,
+            String requestId) {
+        AgentExecutionSnapshot snapshot = agentDraftService.prepareDraftRun(agentId);
+        return startDebugConversationRun(
+                snapshot,
+                conversationId,
+                message,
+                sessionId,
+                requestId);
+    }
+
+    /**
+     * 使用已准备的草稿快照启动持久化调试会话，保证版本记录与实际执行一致。
+     *
+     * @param snapshot 已校验的草稿执行快照
+     * @param conversationId 调试会话主键
+     * @param message 用户消息
+     * @param sessionId 服务端会话标识
+     * @param requestId 请求标识
+     * @return SSE 发送器
+     */
+    public SseEmitter startDebugConversationRun(
+            AgentExecutionSnapshot snapshot,
+            long conversationId,
+            String message,
+            String sessionId,
+            String requestId) {
+        return startRun(
+                snapshot,
+                "DRAFT",
+                snapshot.definitionVersion(),
+                message,
+                sessionId,
+                requestId,
+                conversationId);
+    }
+
+    /**
      * 创建已发布版本运行记录并立即返回 SSE 事件流。
      *
      * @param snapshot 不可变发布快照
@@ -214,21 +268,21 @@ public class AgentRunService {
             String requestId,
             Long conversationId) {
         String normalizedSessionId = blankToNull(sessionId);
+        Long resolvedConversationId = resolveConversationId(
+                snapshot.agentId(),
+                source,
+                executionVersion,
+                normalizedSessionId,
+                conversationId);
         long runId = runRepository.createRun(
                 snapshot.agentId(),
                 source,
                 executionVersion,
                 requestId,
                 normalizedSessionId,
+                resolvedConversationId,
                 "{\"message\":\"***\"}");
-        Long resolvedConversationId = conversationId;
         try {
-            resolvedConversationId = resolveConversationId(
-                    snapshot.agentId(),
-                    source,
-                    executionVersion,
-                    normalizedSessionId,
-                    conversationId);
             List<ChatMessage> recentConversation =
                     recentConversation(resolvedConversationId);
             if (resolvedConversationId != null) {
@@ -258,6 +312,10 @@ public class AgentRunService {
                 started.put("source", source);
                 started.put("versionSource", source);
                 started.put("workflowVersion", executionVersion);
+                started.put("definitionVersion", snapshot.definitionVersion());
+                started.put("agentType", snapshot.agentType());
+                started.put("startedAt", Instant.now());
+                started.put("requestId", requestId);
                 if (!send(emitter, "run_started", started, disconnected)) {
                     completionService.cancelRun(
                             runId,
@@ -392,6 +450,7 @@ public class AgentRunService {
                     event -> handleWorkflowEvent(
                             runId,
                             sequence,
+                            snapshot.modelConfigId(),
                             event,
                             emitter,
                             disconnected,
@@ -647,15 +706,22 @@ public class AgentRunService {
                 joinPrompt(snapshot.systemPrompt(), skillPrompt, configuredPrompt);
         String userPrompt = "用户问题：\n" + message
                 + "\n\n上游节点输出：\n" + contextJson(context.upstreamOutputs());
-        String content = modelInvoker
-                .chat(
-                        modelConfigId,
-                        systemPrompt,
-                        userPrompt,
-                        recentConversation,
-                        deltaConsumer)
-                .content();
-        return NodeResult.output(objectMapper.createObjectNode().put("output", content));
+        ChatResult chatResult = modelInvoker.chat(
+                modelConfigId,
+                systemPrompt,
+                userPrompt,
+                recentConversation,
+                deltaConsumer);
+        ObjectNode output = objectMapper.createObjectNode()
+                .put("output", chatResult.content());
+        putIfNotNull(output, "model", chatResult.model());
+        putIfNotNull(output, "finishReason", chatResult.finishReason());
+        putIfNotNull(output, "promptTokens", chatResult.promptTokens());
+        putIfNotNull(output, "completionTokens", chatResult.completionTokens());
+        putIfNotNull(output, "providerRequestId", chatResult.providerRequestId());
+        putIfNotNull(output, "firstTokenLatencyMs", chatResult.firstTokenLatencyMs());
+        putIfNotNull(output, "totalLatencyMs", chatResult.totalLatencyMs());
+        return NodeResult.output(output);
     }
 
     /**
@@ -751,6 +817,7 @@ public class AgentRunService {
     private void handleWorkflowEvent(
             long runId,
             AtomicInteger sequence,
+            long defaultModelConfigId,
             WorkflowEvent event,
             SseEmitter emitter,
             AtomicBoolean disconnected,
@@ -777,7 +844,7 @@ public class AgentRunService {
                     sequence.incrementAndGet(),
                     event.nodeId(),
                     event.nodeType(),
-                    "{}");
+                    writeJson(inputSummary(event, defaultModelConfigId)));
         } else if ("node_output".equals(event.eventType())) {
             runRepository.completeNode(
                     runId,
@@ -824,17 +891,116 @@ public class AgentRunService {
         return switch (nodeType) {
             case "START" -> objectMapper.createObjectNode()
                     .put("summary", "已接收用户消息");
-            case "KNOWLEDGE" -> objectMapper.createObjectNode()
-                    .put("insufficient", output.path("insufficient").asBoolean())
-                    .put("citationCount", output.path("citations").size());
-            case "LLM" -> objectMapper.createObjectNode()
-                    .put("summary", "模型回答完成")
-                    .put("characters", output.path("output").asString("").length());
+            case "KNOWLEDGE" -> knowledgeOutputSummary(output);
+            case "LLM" -> llmOutputSummary(output);
             case "HTTP_TOOL" -> objectMapper.createObjectNode()
                     .put("summary", "工具调用完成")
                     .put("statusCode", output.path("statusCode").asInt());
             default -> sanitizer.sanitize(output);
         };
+    }
+
+    /**
+     * 生成知识节点的安全运行摘要。
+     *
+     * @param output 原始知识节点输出
+     * @return 不包含完整正文的检索摘要
+     */
+    private ObjectNode knowledgeOutputSummary(JsonNode output) {
+        ObjectNode summary = objectMapper.createObjectNode()
+                .put("insufficient", output.path("insufficient").asBoolean())
+                .put("selectedCount", output.path("citations").size());
+        ArrayNode citations = objectMapper.createArrayNode();
+        output.path("citations").forEach(citation -> {
+            if (!citation.isObject()) {
+                return;
+            }
+            ObjectNode safeCitation = (ObjectNode) citation.deepCopy();
+            safeCitation.put(
+                    "contentPreview",
+                    citationPreview(citation.path("content").asString("")));
+            safeCitation.remove("content");
+            citations.add(safeCitation);
+        });
+        summary.set("citations", citations);
+        return summary;
+    }
+
+    /**
+     * 根据节点上下文生成最小安全输入摘要。
+     *
+     * @param event 节点开始事件
+     * @param defaultModelConfigId Agent 默认模型配置
+     * @return 不包含系统提示词和完整工具参数的输入摘要
+     */
+    private JsonNode inputSummary(
+            WorkflowEvent event,
+            long defaultModelConfigId) {
+        ObjectNode summary = objectMapper.createObjectNode();
+        if (event.context() == null) {
+            return summary;
+        }
+        var context = event.context();
+        JsonNode config = context.config();
+        switch (event.nodeType()) {
+            case "START" -> {
+                String message = upstreamMessage(context.upstreamOutputs());
+                if (!message.isBlank()) {
+                    summary.put("message", message);
+                }
+            }
+            case "KNOWLEDGE" -> {
+                summary.put("query", upstreamMessage(context.upstreamOutputs()));
+                summary.put("mode", config.path("retrievalMode").asString("HYBRID"));
+                summary.put(
+                        "citationTokenBudget",
+                        config.has("citationTokenBudget")
+                                ? config.path("citationTokenBudget").asInt()
+                                : 3000);
+                if (config.has("queryOptimization")) {
+                    summary.put(
+                            "queryOptimization",
+                            config.path("queryOptimization").asBoolean());
+                }
+                putIfNotNull(summary, "minimumRelevance", nullableScore(config));
+                putIfNotNull(
+                        summary,
+                        "rerankModelConfigId",
+                        nullablePositiveLong(config.path("rerankModelConfigId")));
+                ArrayNode knowledgeBaseIds = objectMapper.createArrayNode();
+                config.path("knowledgeBaseIds").forEach(id -> knowledgeBaseIds.add(id.asLong()));
+                summary.set("knowledgeBaseIds", knowledgeBaseIds);
+            }
+            case "LLM" -> summary.put(
+                    "modelConfigId",
+                    config.has("modelConfigId")
+                            ? config.path("modelConfigId").asLong()
+                            : defaultModelConfigId);
+            case "HTTP_TOOL" -> putIfNotNull(
+                    summary,
+                    "toolId",
+                    nullablePositiveLong(config.path("toolId")));
+            default -> {
+                // 其他节点没有稳定的可展示输入字段，保留空摘要。
+            }
+        }
+        return summary;
+    }
+
+    /**
+     * 从上游节点输出中读取用户问题。
+     *
+     * @param upstreamOutputs 上游节点输出
+     * @return 用户问题或空字符串
+     */
+    private String upstreamMessage(Map<String, JsonNode> upstreamOutputs) {
+        for (JsonNode output : upstreamOutputs.values()) {
+            String message = output.path("message").asString("");
+            if (!message.isBlank()) {
+                return sanitizer.sanitizeText(message);
+            }
+        }
+        return "";
     }
 
     /**
@@ -850,15 +1016,44 @@ public class AgentRunService {
                 .put("documentName", citation.documentName())
                 .put("chunkId", citation.chunkId())
                 .put("position", citation.position())
+                .put("chunkNumber", citation.chunkNumber())
                 .put("tokenCount", citation.tokenCount())
                 .put("indexVersion", citation.indexVersion());
         if (citation.headingPath() != null) {
             result.put("headingPath", citation.headingPath());
         }
+        putIfNotNull(result, "pageNumber", citation.pageNumber());
+        putIfNotNull(result, "semanticScore", citation.semanticScore());
+        putIfNotNull(result, "keywordScore", citation.keywordScore());
+        putIfNotNull(result, "rrfScore", citation.rrfScore());
+        putIfNotNull(result, "rerankScore", citation.rerankScore());
+        putIfNotNull(result, "finalScoreType", citation.finalScoreType());
+        putIfNotNull(result, "matchedIndexType", citation.matchedIndexType());
+        putIfNotNull(result, "matchedQuestion", citation.matchedQuestion());
+        putIfNotNull(result, "matchedAnswer", citation.matchedAnswer());
         if (includeContent) {
             result.put("content", citation.content());
+        } else {
+            result.put("contentPreview", citationPreview(citation.content()));
         }
         return result;
+    }
+
+    /**
+     * 生成适合引用详情展示的紧凑正文摘要。
+     *
+     * @param content 原始分片正文
+     * @return 去除多余空白且限制长度的摘要
+     */
+    private String citationPreview(String content) {
+        if (content == null || content.isBlank()) {
+            return "";
+        }
+        String normalized = content.replaceAll("\\s+", " ").trim();
+        if (normalized.length() <= CITATION_PREVIEW_MAX_CHARACTERS) {
+            return normalized;
+        }
+        return normalized.substring(0, CITATION_PREVIEW_MAX_CHARACTERS) + "…";
     }
 
     /**
@@ -1195,6 +1390,42 @@ public class AgentRunService {
         if (value != null) {
             target.put(key, value);
         }
+    }
+
+    /**
+     * 将模型真实元数据写入 JSON 摘要，缺失值不生成伪造字段。
+     *
+     * @param target JSON 摘要
+     * @param key 字段名
+     * @param value 字段值
+     */
+    private void putIfNotNull(
+            ObjectNode target,
+            String key,
+            Object value) {
+        if (value != null) {
+            target.set(key, objectMapper.valueToTree(value));
+        }
+    }
+
+    /**
+     * 创建不包含提示词和原始响应的模型节点摘要。
+     *
+     * @param output 模型节点输出
+     * @return 安全摘要
+     */
+    private ObjectNode llmOutputSummary(JsonNode output) {
+        ObjectNode summary = objectMapper.createObjectNode()
+                .put("summary", "模型回答完成")
+                .put("characters", output.path("output").asString("").length());
+        putIfNotNull(summary, "model", output.get("model"));
+        putIfNotNull(summary, "finishReason", output.get("finishReason"));
+        putIfNotNull(summary, "promptTokens", output.get("promptTokens"));
+        putIfNotNull(summary, "completionTokens", output.get("completionTokens"));
+        putIfNotNull(summary, "providerRequestId", output.get("providerRequestId"));
+        putIfNotNull(summary, "firstTokenLatencyMs", output.get("firstTokenLatencyMs"));
+        putIfNotNull(summary, "totalLatencyMs", output.get("totalLatencyMs"));
+        return summary;
     }
 
     /**

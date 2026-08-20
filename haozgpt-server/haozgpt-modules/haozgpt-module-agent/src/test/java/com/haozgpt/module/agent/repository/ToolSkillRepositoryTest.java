@@ -6,6 +6,7 @@ import com.haozgpt.module.agent.repository.AgentRepository.AgentRecord;
 import com.haozgpt.module.agent.repository.ToolSkillRepository.SkillRecord;
 import com.haozgpt.module.agent.repository.ToolSkillRepository.ToolRecord;
 import java.nio.file.Path;
+import java.nio.file.Files;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.Statement;
@@ -42,10 +43,7 @@ class ToolSkillRepositoryTest {
         postgresDataSource.setPassword(POSTGRES.getPassword());
         dataSource = postgresDataSource;
         try (Connection connection = dataSource.getConnection()) {
-            executeMigration(connection, "V1__create_system_foundation.sql");
-            executeMigration(connection, "V2__create_knowledge_processing.sql");
-            executeMigration(connection, "V4__create_agent_draft.sql");
-            executeMigration(connection, "V5__create_agent_tool_skill.sql");
+            executeAllMigrations(connection);
         }
     }
 
@@ -153,9 +151,42 @@ class ToolSkillRepositoryTest {
      * @param fileName 迁移文件名
      */
     private static void executeMigration(Connection connection, String fileName) {
-        ScriptUtils.executeSqlScript(
-                connection,
-                new FileSystemResource(PROJECT_ROOT.resolve("db/migration").resolve(fileName)));
+        Path migration = PROJECT_ROOT.resolve("db/migration").resolve(fileName);
+        if (!fileName.startsWith("V3__")) {
+            ScriptUtils.executeSqlScript(connection, new FileSystemResource(migration));
+            return;
+        }
+        try {
+            String script = Files.readString(migration).replace("${vectorDimension}", "1024");
+            try (Statement statement = connection.createStatement()) {
+                for (String sql : script.split(";")) {
+                    if (!sql.isBlank()) {
+                        statement.execute(sql);
+                    }
+                }
+            }
+        } catch (java.io.IOException | java.sql.SQLException exception) {
+            throw new IllegalStateException("执行向量迁移失败", exception);
+        }
+    }
+
+    /**
+     * 执行当前项目全部数据库迁移。
+     *
+     * @param connection 数据库连接
+     */
+    private static void executeAllMigrations(Connection connection) {
+        executeMigration(connection, "V1__create_system_foundation.sql");
+        executeMigration(connection, "V2__create_knowledge_processing.sql");
+        executeMigration(connection, "V3__create_knowledge_vector_index.sql");
+        executeMigration(connection, "V4__create_agent_draft.sql");
+        executeMigration(connection, "V5__create_agent_tool_skill.sql");
+        executeMigration(connection, "V6__create_agent_execution.sql");
+        executeMigration(connection, "V7__create_agent_publication.sql");
+        executeMigration(connection, "V8__create_agent_conversation.sql");
+        executeMigration(connection, "V9__support_embedding_model_rebuild.sql");
+        executeMigration(connection, "V10__create_platform_experience_support.sql");
+        executeMigration(connection, "V11__add_conversation_agent_and_knowledge_import.sql");
     }
 
     /**

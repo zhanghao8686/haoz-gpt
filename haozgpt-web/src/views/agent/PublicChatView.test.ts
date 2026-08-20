@@ -55,6 +55,8 @@ describe('PublicChatView', () => {
         name: '客服助手',
         description: '回答产品问题',
         versionNo: 2,
+        openingMessage: '你好，我可以回答产品问题。',
+        suggestedQuestions: ['怎么使用知识库？'],
       }))
       .mockResolvedValueOnce(sseResponse([
         ['run_started', { runId: 91, workflowVersion: 2 }],
@@ -96,6 +98,9 @@ describe('PublicChatView', () => {
     await flushPromises()
 
     expect(wrapper.get('h1').text()).toBe('客服助手')
+    expect(wrapper.text()).toContain('你好，我可以回答产品问题。')
+    expect(wrapper.get('[data-testid="suggested-question-0"]').text())
+      .toContain('怎么使用知识库？')
     expect(wrapper.find('[data-testid="chat-composer-form"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="run-panel"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="public-chat-form"]').exists()).toBe(false)
@@ -157,5 +162,23 @@ describe('PublicChatView', () => {
     await flushPromises()
     expect(wrapper.get('[data-testid="run-panel"]').text()).toContain('guide.md')
     expect(wrapper.get('[data-testid="run-panel"]').text()).not.toContain('release.md')
+  })
+
+  it('兼容旧发布数据缺少预设问题字段', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({
+      agentId: 3,
+      name: '历史客服助手',
+      versionNo: 1,
+    }))
+
+    const wrapper = mount(PublicChatView, {
+      attachTo: document.body,
+      props: { agentId: 3 },
+    })
+    await flushPromises()
+
+    expect(wrapper.get('h1').text()).toBe('历史客服助手')
+    expect(wrapper.find('.public-chat__suggestions').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="chat-composer-form"]').exists()).toBe(true)
   })
 })

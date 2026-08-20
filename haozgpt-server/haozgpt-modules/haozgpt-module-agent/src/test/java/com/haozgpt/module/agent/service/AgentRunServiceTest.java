@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.ArgumentMatchers.nullable;
@@ -150,7 +151,8 @@ class AgentRunServiceTest {
                 "",
                 Set.of(12L),
                 Set.of()));
-        when(runRepository.createRun(anyLong(), any(), anyLong(), any(), any(), any()))
+        when(runRepository.createRun(
+                        anyLong(), any(), anyLong(), any(), any(), nullable(Long.class), any()))
                 .thenReturn(9L);
         when(knowledgeRetrievalApi.search(any())).thenReturn(new SearchResult(true, List.of()));
 
@@ -169,7 +171,8 @@ class AgentRunServiceTest {
     @Test
     void optimizesKnowledgeQuestionWithRecentConversation() {
         when(agentDraftService.prepareDraftRun(3L)).thenReturn(snapshot(true));
-        when(runRepository.createRun(anyLong(), any(), anyLong(), any(), any(), any()))
+        when(runRepository.createRun(
+                        anyLong(), any(), anyLong(), any(), any(), nullable(Long.class), any()))
                 .thenReturn(9L);
         when(conversationMapper.upsertAnonymousConversation(
                         3L, "DRAFT", 1L, "session-1"))
@@ -210,7 +213,8 @@ class AgentRunServiceTest {
     @Test
     void fallsBackToOriginalQuestionWhenOptimizationFails() {
         when(agentDraftService.prepareDraftRun(3L)).thenReturn(snapshot(true));
-        when(runRepository.createRun(anyLong(), any(), anyLong(), any(), any(), any()))
+        when(runRepository.createRun(
+                        anyLong(), any(), anyLong(), any(), any(), nullable(Long.class), any()))
                 .thenReturn(9L);
         when(conversationMapper.upsertAnonymousConversation(
                         3L, "DRAFT", 1L, "session-1"))
@@ -236,7 +240,8 @@ class AgentRunServiceTest {
     void persistsAssistantRunAndDeduplicatedCitations() {
         when(agentDraftService.prepareDraftRun(3L))
                 .thenReturn(snapshotWithLlm());
-        when(runRepository.createRun(anyLong(), any(), anyLong(), any(), any(), any()))
+        when(runRepository.createRun(
+                        anyLong(), any(), anyLong(), any(), any(), nullable(Long.class), any()))
                 .thenReturn(9L);
         when(conversationMapper.upsertAnonymousConversation(
                         3L, "DRAFT", 1L, "session-1"))
@@ -276,6 +281,126 @@ class AgentRunServiceTest {
         assertThat(citations.get(0).path("documentId").asLong()).isEqualTo(31L);
         assertThat(citations.get(0).path("chunkId").asLong()).isEqualTo(41L);
         assertThat(citations.get(0).has("content")).isFalse();
+        assertThat(citations.get(0).path("contentPreview").asString())
+                .isEqualTo("退款需要在七天内申请。");
+    }
+
+    /**
+     * 验证运行详情保存真实检索参数、来源评分和模型元数据，但不保存系统提示词。
+     */
+    @Test
+    void persistsSafeKnowledgeAndModelRunDetails() {
+        when(agentDraftService.prepareDraftRun(3L))
+                .thenReturn(snapshotWithLlm());
+        when(runRepository.createRun(
+                        anyLong(), any(), anyLong(), any(), any(), nullable(Long.class), any()))
+                .thenReturn(9L);
+        when(conversationMapper.upsertAnonymousConversation(
+                        3L, "DRAFT", 1L, "session-detail"))
+                .thenReturn(21L);
+        when(messageMapper.selectList(any())).thenReturn(List.of());
+        Citation citation = new Citation(
+                31L,
+                "产品手册.pdf",
+                "售后服务 / 退款",
+                41L,
+                "退款需要在七天内申请。",
+                2,
+                12,
+                5L,
+                0.91,
+                0.82,
+                0.73,
+                0.95,
+                "RERANK",
+                6,
+                3,
+                "QUESTION",
+                "如何申请退款？",
+                "请在七天内提交退款申请。");
+        when(knowledgeRetrievalApi.search(any()))
+                .thenReturn(new SearchResult(false, List.of(citation)));
+        when(modelInvoker.chat(anyLong(), any(), any(), any(), any()))
+                .thenReturn(new ChatResult(
+                        "请在七天内申请退款。",
+                        "qwen-plus",
+                        "stop",
+                        128L,
+                        16L,
+                        "provider-request-1",
+                        45L,
+                        120L));
+
+        service.startDebugRun(
+                3L,
+                "如何退款？",
+                "session-detail",
+                "request-detail");
+
+        ArgumentCaptor<String> startedNodeIds = ArgumentCaptor.forClass(String.class);
+        ArgumentCaptor<String> inputSummaries = ArgumentCaptor.forClass(String.class);
+        verify(runRepository, timeout(1000).times(4)).startNode(
+                eq(9L),
+                any(Integer.class),
+                startedNodeIds.capture(),
+                anyString(),
+                inputSummaries.capture());
+        java.util.Map<String, tools.jackson.databind.JsonNode> inputs =
+                new java.util.LinkedHashMap<>();
+        for (int index = 0; index < startedNodeIds.getAllValues().size(); index++) {
+            inputs.put(
+                    startedNodeIds.getAllValues().get(index),
+                    objectMapper.readTree(inputSummaries.getAllValues().get(index)));
+        }
+        assertThat(inputs.get("knowledge").path("query").asString())
+                .isEqualTo("如何退款？");
+        assertThat(inputs.get("knowledge").path("mode").asString())
+                .isEqualTo("HYBRID");
+        assertThat(inputs.get("knowledge").path("citationTokenBudget").asInt())
+                .isEqualTo(1800);
+        assertThat(inputs.get("llm").path("modelConfigId").asLong()).isEqualTo(7L);
+        assertThat(inputs.toString())
+                .doesNotContain("回答问题")
+                .doesNotContain("systemPrompt");
+
+        ArgumentCaptor<String> completedNodeIds = ArgumentCaptor.forClass(String.class);
+        ArgumentCaptor<String> outputSummaries = ArgumentCaptor.forClass(String.class);
+        verify(runRepository, timeout(1000).times(4)).completeNode(
+                eq(9L),
+                completedNodeIds.capture(),
+                outputSummaries.capture(),
+                anyLong());
+        java.util.Map<String, tools.jackson.databind.JsonNode> outputs =
+                new java.util.LinkedHashMap<>();
+        for (int index = 0; index < completedNodeIds.getAllValues().size(); index++) {
+            outputs.put(
+                    completedNodeIds.getAllValues().get(index),
+                    objectMapper.readTree(outputSummaries.getAllValues().get(index)));
+        }
+        var knowledge = outputs.get("knowledge");
+        assertThat(knowledge.path("selectedCount").asInt()).isEqualTo(1);
+        assertThat(knowledge.path("citations").get(0).path("pageNumber").asInt())
+                .isEqualTo(6);
+        assertThat(knowledge.path("citations").get(0).path("chunkNumber").asInt())
+                .isEqualTo(3);
+        assertThat(knowledge.path("citations").get(0).path("matchedIndexType").asString())
+                .isEqualTo("QUESTION");
+        assertThat(knowledge.path("citations").get(0).path("rerankScore").asDouble())
+                .isEqualTo(0.95);
+        assertThat(knowledge.path("citations").get(0).path("contentPreview").asString())
+                .isEqualTo("退款需要在七天内申请。");
+        assertThat(knowledge.path("citations").get(0).has("content")).isFalse();
+
+        var model = outputs.get("llm");
+        assertThat(model.path("model").asString()).isEqualTo("qwen-plus");
+        assertThat(model.path("finishReason").asString()).isEqualTo("stop");
+        assertThat(model.path("promptTokens").asLong()).isEqualTo(128L);
+        assertThat(model.path("completionTokens").asLong()).isEqualTo(16L);
+        assertThat(model.path("providerRequestId").asString())
+                .isEqualTo("provider-request-1");
+        assertThat(model.path("firstTokenLatencyMs").asLong()).isEqualTo(45L);
+        assertThat(model.path("totalLatencyMs").asLong()).isEqualTo(120L);
+        assertThat(outputs.toString()).doesNotContain("回答问题");
     }
 
     /**
@@ -285,7 +410,8 @@ class AgentRunServiceTest {
     void failsRunWhenExecutorRejectsInitialization() {
         ExecutorService rejectingExecutor = mock(ExecutorService.class);
         when(agentDraftService.prepareDraftRun(3L)).thenReturn(snapshot(false));
-        when(runRepository.createRun(anyLong(), any(), anyLong(), any(), any(), any()))
+        when(runRepository.createRun(
+                        anyLong(), any(), anyLong(), any(), any(), nullable(Long.class), any()))
                 .thenReturn(9L);
         when(rejectingExecutor.submit(any(Runnable.class)))
                 .thenThrow(new RejectedExecutionException("执行器已关闭"));
@@ -313,7 +439,8 @@ class AgentRunServiceTest {
     @Test
     void defersPortalExecutionUntilTransactionCommits() {
         ExecutorService deferredExecutor = mock(ExecutorService.class);
-        when(runRepository.createRun(anyLong(), any(), anyLong(), any(), any(), any()))
+        when(runRepository.createRun(
+                        anyLong(), any(), anyLong(), any(), any(), nullable(Long.class), any()))
                 .thenReturn(9L);
         when(messageMapper.selectList(any())).thenReturn(List.of());
         AgentRunService transactionalService = createService(deferredExecutor);
@@ -351,7 +478,8 @@ class AgentRunServiceTest {
         ExecutorService rejectingExecutor = mock(ExecutorService.class);
         when(rejectingExecutor.submit(any(Runnable.class)))
                 .thenThrow(new RejectedExecutionException("执行器已关闭"));
-        when(runRepository.createRun(anyLong(), any(), anyLong(), any(), any(), any()))
+        when(runRepository.createRun(
+                        anyLong(), any(), anyLong(), any(), any(), nullable(Long.class), any()))
                 .thenReturn(9L);
         when(messageMapper.selectList(any())).thenReturn(List.of());
         AgentRunService transactionalService = createService(rejectingExecutor);
@@ -473,7 +601,8 @@ class AgentRunServiceTest {
      */
     private void prepareLlmRun() {
         when(agentDraftService.prepareDraftRun(3L)).thenReturn(snapshotWithLlm());
-        when(runRepository.createRun(anyLong(), any(), anyLong(), any(), any(), any()))
+        when(runRepository.createRun(
+                        anyLong(), any(), anyLong(), any(), any(), nullable(Long.class), any()))
                 .thenReturn(9L);
         when(conversationMapper.upsertAnonymousConversation(
                         3L, "DRAFT", 1L, "session-1"))
@@ -560,7 +689,13 @@ class AgentRunServiceTest {
                           "nodes":[
                             {"id":"start","type":"START","config":{}},
                             {"id":"knowledge","type":"KNOWLEDGE",
-                             "config":{"knowledgeBaseIds":[11],"retrievalMode":"HYBRID"}},
+                             "config":{
+                               "knowledgeBaseIds":[11],
+                               "retrievalMode":"HYBRID",
+                               "minimumRelevance":0.35,
+                               "citationTokenBudget":1800,
+                               "rerankModelConfigId":9
+                             }},
                             {"id":"llm","type":"LLM",
                              "config":{"modelConfigId":7,"stream":true}},
                             {"id":"end","type":"END",

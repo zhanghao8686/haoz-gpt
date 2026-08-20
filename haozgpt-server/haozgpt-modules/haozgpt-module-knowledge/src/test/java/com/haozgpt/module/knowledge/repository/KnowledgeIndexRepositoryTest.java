@@ -7,6 +7,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import com.haozgpt.module.knowledge.document.DocumentChunk;
+import com.haozgpt.module.knowledge.repository.KnowledgeImportJobRepository;
 import com.haozgpt.module.knowledge.repository.KnowledgeJobRepository.KnowledgeJob;
 import com.haozgpt.module.knowledge.service.KnowledgeIndexService;
 import com.haozgpt.module.knowledge.service.KnowledgeModelInvoker;
@@ -72,7 +73,8 @@ class KnowledgeIndexRepositoryTest {
                     "V7__create_agent_publication.sql",
                     "V8__create_agent_conversation.sql",
                     "V9__support_embedding_model_rebuild.sql",
-                    "V10__create_platform_experience_support.sql")) {
+                    "V10__create_platform_experience_support.sql",
+                    "V11__add_conversation_agent_and_knowledge_import.sql")) {
                 String sql = Files.readString(
                                 MIGRATION_DIRECTORY.resolve(migration),
                                 StandardCharsets.UTF_8)
@@ -402,6 +404,7 @@ class KnowledgeIndexRepositoryTest {
         KnowledgeIndexService service = new KnowledgeIndexService(
                 indexRepository,
                 jobRepository,
+                mock(KnowledgeImportJobRepository.class),
                 modelInvoker,
                 vectorStore);
         CompletableFuture<Void> rebuild = null;

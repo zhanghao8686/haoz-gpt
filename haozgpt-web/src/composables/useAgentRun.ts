@@ -12,9 +12,16 @@ export interface ChatCitation {
   documentId?: number
   documentName: string
   headingPath?: string
+  pageNumber?: number
+  chunkNumber?: number
   chunkId?: number | string
   position?: number | string
   indexVersion?: number | string
+  matchedIndexType?: string
+  matchedQuestion?: string
+  matchedAnswer?: string
+  content?: string
+  contentPreview?: string
 }
 
 export interface ChatMessage {
@@ -41,6 +48,8 @@ export interface RunStep {
 export interface RunProjection {
   status: RunStatus
   runId?: number
+  agentType?: string
+  definitionVersion?: number
   workflowVersion?: number
   durationMs?: number
   error?: string
@@ -160,6 +169,30 @@ export function citationElementId(prefix: string, citation: ChatCitation): strin
 }
 
 /**
+ * 生成不暴露数据库主键的用户可读来源位置。
+ *
+ * @param citation 引用信息
+ * @return 标题路径、页码和分片号；没有可靠位置时返回空字符串
+ */
+export function citationLocation(citation: ChatCitation): string {
+  const locations: string[] = []
+  if (citation.headingPath?.trim()) {
+    locations.push(citation.headingPath.trim())
+  }
+  if (citation.pageNumber !== undefined && citation.pageNumber > 0) {
+    locations.push(`第 ${citation.pageNumber} 页`)
+  }
+  const chunkNumber = citation.chunkNumber
+    ?? (typeof citation.position === 'number' && citation.position >= 0
+      ? citation.position + 1
+      : undefined)
+  if (chunkNumber !== undefined && chunkNumber > 0) {
+    locations.push(`第 ${chunkNumber} 个分片`)
+  }
+  return locations.join(' · ')
+}
+
+/**
  * 将 Markdown 转换为净化后的 HTML。
  *
  * @param markdown Markdown 文本
@@ -200,6 +233,8 @@ export function mergeAgentRunEvent(
   if (eventType === 'run_started') {
     run.status = 'running'
     run.runId = number(data.runId)
+    run.agentType = optionalText(data.agentType)
+    run.definitionVersion = number(data.definitionVersion)
     run.workflowVersion = number(data.workflowVersion)
     message.runId = run.runId
     return
@@ -250,9 +285,16 @@ export function mergeAgentRunEvent(
       documentId: number(citationData.documentId),
       documentName,
       headingPath: optionalText(citationData.headingPath),
+      pageNumber: number(citationData.pageNumber),
+      chunkNumber: number(citationData.chunkNumber),
       chunkId: scalar(citationData.chunkId),
       position: scalar(citationData.position),
       indexVersion: scalar(citationData.indexVersion),
+      matchedIndexType: optionalText(citationData.matchedIndexType),
+      matchedQuestion: optionalText(citationData.matchedQuestion),
+      matchedAnswer: optionalText(citationData.matchedAnswer),
+      content: optionalText(citationData.content),
+      contentPreview: optionalText(citationData.contentPreview),
     }
     addCitation(message.citations, citation)
     addCitation(run.citations, citation)
@@ -572,6 +614,8 @@ function resetRun(run: RunProjection): void {
   Object.assign(run, {
     ...createRunProjection(),
     runId: undefined,
+    agentType: undefined,
+    definitionVersion: undefined,
     workflowVersion: undefined,
     durationMs: undefined,
     error: undefined,

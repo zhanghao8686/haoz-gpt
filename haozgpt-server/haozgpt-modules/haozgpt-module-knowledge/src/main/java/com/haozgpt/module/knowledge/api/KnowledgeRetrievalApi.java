@@ -125,6 +125,63 @@ public interface KnowledgeRetrievalApi {
             Double keywordScore,
             Double rrfScore,
             Double rerankScore,
-            String finalScoreType) {
+            String finalScoreType,
+            Integer pageNumber,
+            int chunkNumber,
+            String matchedIndexType,
+            String matchedQuestion,
+            String matchedAnswer) {
+
+        /**
+         * 兼容旧调用方并按原始分片位置推导一基序号。
+         *
+         * @param documentId 文档主键
+         * @param documentName 文档名称
+         * @param headingPath 标题路径
+         * @param chunkId 分片主键
+         * @param content 命中正文
+         * @param position 数据库内部位置
+         * @param tokenCount Token 数
+         * @param indexVersion 索引版本
+         * @param semanticScore 语义分数
+         * @param keywordScore 关键词分数
+         * @param rrfScore RRF 分数
+         * @param rerankScore 重排分数
+         * @param finalScoreType 最终分数类型
+         */
+        public Citation(
+                long documentId,
+                String documentName,
+                String headingPath,
+                long chunkId,
+                String content,
+                int position,
+                int tokenCount,
+                long indexVersion,
+                Double semanticScore,
+                Double keywordScore,
+                Double rrfScore,
+                Double rerankScore,
+                String finalScoreType) {
+            this(
+                    documentId,
+                    documentName,
+                    headingPath,
+                    chunkId,
+                    content,
+                    position,
+                    tokenCount,
+                    indexVersion,
+                    semanticScore,
+                    keywordScore,
+                    rrfScore,
+                    rerankScore,
+                    finalScoreType,
+                    null,
+                    position + 1,
+                    "CONTENT",
+                    null,
+                    null);
+        }
     }
 }

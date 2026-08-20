@@ -334,7 +334,11 @@ public class KnowledgeRepository {
                                document.content_type, document.content_size,
                                document.content_hash, document.processing_status,
                                document.failed_stage, document.error_summary,
-                               document.active_index_version, document.updated_at,
+                               document.active_index_version,
+                               document.processing_mode,
+                               document.chunk_strategy,
+                               document.qa_pair_count,
+                               document.updated_at,
                                COALESCE((
                                    SELECT job.attempt_count
                                    FROM knowledge_job job
@@ -559,7 +563,11 @@ public class KnowledgeRepository {
                                document.content_type, document.content_size,
                                document.content_hash, document.processing_status,
                                document.failed_stage, document.error_summary,
-                               document.active_index_version, document.updated_at,
+                               document.active_index_version,
+                               document.processing_mode,
+                               document.chunk_strategy,
+                               document.qa_pair_count,
+                               document.updated_at,
                                COALESCE((
                                    SELECT job.attempt_count
                                    FROM knowledge_job job
@@ -781,16 +789,17 @@ public class KnowledgeRepository {
             long chunkId = jdbcClient.sql(
                             """
                             INSERT INTO knowledge_chunk (
-                                document_id, index_version, heading_path, content,
-                                position, token_count, content_hash
+                                document_id, index_version, heading_path, page_number,
+                                content, position, token_count, content_hash
                             )
                             VALUES (
-                                :documentId, :indexVersion, :headingPath, :content,
-                                :position, :tokenCount, :contentHash
+                                :documentId, :indexVersion, :headingPath, :pageNumber,
+                                :content, :position, :tokenCount, :contentHash
                             )
                             ON CONFLICT (document_id, index_version, position)
                             DO UPDATE SET
                                 heading_path = EXCLUDED.heading_path,
+                                page_number = EXCLUDED.page_number,
                                 content = EXCLUDED.content,
                                 token_count = EXCLUDED.token_count,
                                 content_hash = EXCLUDED.content_hash
@@ -799,10 +808,11 @@ public class KnowledgeRepository {
                     .param("documentId", documentId)
                     .param("indexVersion", indexVersion)
                     .param("headingPath", blankToNull(chunk.headingPath()))
+                    .param("pageNumber", chunk.pageNumber())
                     .param("content", chunk.content())
                     .param("position", chunk.position())
                     .param("tokenCount", chunk.tokenCount())
-                    .param("contentHash", sha256(chunk.content()))
+                    .param("contentHash", chunk.contentHash())
                     .query(Long.class)
                     .single();
             createChunkIndex(
@@ -1094,6 +1104,7 @@ public class KnowledgeRepository {
                             :indexVersion, :textHash
                         )
                         ON CONFLICT (chunk_id, index_type)
+                            WHERE qa_pair_id IS NULL
                         DO UPDATE SET
                             index_text = EXCLUDED.index_text,
                             embedding_model_config_id =
@@ -1253,6 +1264,9 @@ public class KnowledgeRepository {
                 resultSet.getString("failed_stage"),
                 resultSet.getString("error_summary"),
                 resultSet.getObject("active_index_version", Long.class),
+                resultSet.getString("processing_mode"),
+                resultSet.getString("chunk_strategy"),
+                resultSet.getInt("qa_pair_count"),
                 resultSet.getInt("chunk_count"),
                 resultSet.getObject("updated_at", OffsetDateTime.class).toInstant(),
                 resultSet.getInt("attempt_count"));
@@ -1284,9 +1298,71 @@ public class KnowledgeRepository {
             String failedStage,
             String errorSummary,
             Long activeIndexVersion,
+            String processingMode,
+            String chunkStrategy,
+            int qaPairCount,
             int chunkCount,
             Instant updatedAt,
             int attemptCount) {
+
+        /**
+         * 为仍使用旧展示字段的调用方保留兼容构造方式。
+         *
+         * @param id 文档主键
+         * @param knowledgeBaseId 知识库主键
+         * @param fileName 文件名
+         * @param storageType 存储类型
+         * @param bucket 存储桶
+         * @param objectKey 对象键
+         * @param contentType 内容类型
+         * @param contentSize 内容大小
+         * @param contentHash 内容哈希
+         * @param processingStatus 处理状态
+         * @param failedStage 失败阶段
+         * @param errorSummary 错误摘要
+         * @param activeIndexVersion 活动索引版本
+         * @param chunkCount 分片数量
+         * @param updatedAt 更新时间
+         * @param attemptCount 已尝试次数
+         */
+        public DocumentRecord(
+                long id,
+                long knowledgeBaseId,
+                String fileName,
+                String storageType,
+                String bucket,
+                String objectKey,
+                String contentType,
+                long contentSize,
+                String contentHash,
+                String processingStatus,
+                String failedStage,
+                String errorSummary,
+                Long activeIndexVersion,
+                int chunkCount,
+                Instant updatedAt,
+                int attemptCount) {
+            this(
+                    id,
+                    knowledgeBaseId,
+                    fileName,
+                    storageType,
+                    bucket,
+                    objectKey,
+                    contentType,
+                    contentSize,
+                    contentHash,
+                    processingStatus,
+                    failedStage,
+                    errorSummary,
+                    activeIndexVersion,
+                    "CHUNK",
+                    "LEGACY_DEFAULT",
+                    0,
+                    chunkCount,
+                    updatedAt,
+                    attemptCount);
+        }
 
         /**
          * 为不关注展示字段的单元测试保留精简构造方式。
@@ -1333,6 +1409,9 @@ public class KnowledgeRepository {
                     failedStage,
                     errorSummary,
                     activeIndexVersion,
+                    "CHUNK",
+                    "LEGACY_DEFAULT",
+                    0,
                     0,
                     null,
                     0);

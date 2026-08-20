@@ -41,6 +41,9 @@ interface KnowledgeDocument {
   processingStatus: 'AVAILABLE'
   retryable: false
   chunkCount: number
+  qaPairCount?: number
+  processingMode?: 'CHUNK' | 'QA'
+  chunkStrategy?: 'LEGACY_DEFAULT' | 'PARAGRAPH' | 'LENGTH' | 'DELIMITER'
   activeIndexVersion: number
   attemptCount: number
   maxAttempts: number
@@ -49,6 +52,7 @@ interface KnowledgeDocument {
 
 interface Agent {
   id: number
+  agentType: 'CONVERSATION' | 'WORKFLOW'
   name: string
   description: string
   status: 'DRAFT'
@@ -56,6 +60,13 @@ interface Agent {
   systemPrompt: string
   draftVersion: number
   knowledgeBaseIds: number[]
+  openingMessage?: string
+  suggestedQuestions: string[]
+  retrievalMode: 'HYBRID' | 'SEMANTIC' | 'KEYWORD'
+  minimumRelevance?: number | null
+  citationTokenBudget: number
+  rerankModelConfigId?: number | null
+  queryOptimization: boolean
   updatedAt: string
 }
 
@@ -66,6 +77,9 @@ interface Publication {
   description: string
   versionNo: number
   draftWorkflowVersion: number
+  agentType?: 'CONVERSATION' | 'WORKFLOW'
+  openingMessage?: string
+  suggestedQuestions?: string[]
   status: 'PUBLISHED'
   publishedAt: string
 }
@@ -73,10 +87,14 @@ interface Publication {
 interface Citation {
   documentId: number
   documentName: string
-  headingPath: string
+  headingPath?: string
+  pageNumber?: number
+  chunkNumber?: number
   chunkId: number
   position: number
   indexVersion: number
+  content?: string
+  contentPreview?: string
 }
 
 interface ConversationMessage {
@@ -94,8 +112,49 @@ interface Conversation {
   agentId: number
   agentName: string
   publicationVersion: number
+  openingMessage?: string
+  suggestedQuestions: string[]
   createdAt: string
   updatedAt: string
+  messages: ConversationMessage[]
+}
+
+interface KnowledgeImportFile {
+  id: number
+  fileOrder: number
+  fileName: string
+  contentType: string
+  contentSize: number
+  validationStatus: 'VALID'
+  previewStatus: 'PENDING' | 'SUCCEEDED'
+  previewGeneration: number
+  previewItemCount: number
+  qaPairCount: number
+  updatedAt: string
+}
+
+interface KnowledgeImportBatch {
+  id: number
+  knowledgeBaseId: number
+  status: 'DRAFT' | 'CONFIGURED' | 'READY' | 'CONFIRMED'
+  processingMode: 'CHUNK' | 'QA'
+  chunkStrategy: 'PARAGRAPH' | 'LENGTH' | 'DELIMITER'
+  maxTokens: number
+  overlapTokens: number
+  delimiters: string[]
+  qaModelConfigId?: number
+  previewGeneration: number
+  expiresAt: string
+  createdAt: string
+  updatedAt: string
+  files: KnowledgeImportFile[]
+}
+
+interface DebugConversation {
+  id: number
+  title: string
+  agentId: number
+  draftVersion: number
   messages: ConversationMessage[]
 }
 
@@ -125,13 +184,18 @@ interface ApiState {
   provider?: Provider
   knowledgeBase?: KnowledgeBase
   documents: KnowledgeDocument[]
+  importBatch?: KnowledgeImportBatch
   agent?: Agent
   workflow?: Record<string, unknown>
   publication?: Publication
+  debugConversation?: DebugConversation
+  runDetails: Record<number, Record<string, unknown>>
   conversations: Conversation[]
   usageRecords: UsageRecord[]
   apiTokens: Record<string, unknown>[]
   nextConversationId: number
+  nextDebugConversationId: number
+  nextImportBatchId: number
   nextMessageId: number
   nextRunId: number
   adminSessionRequests: number
@@ -210,9 +274,13 @@ const citation: Citation = {
   documentId: 51,
   documentName: 'guide.md',
   headingPath: '快速开始',
+  pageNumber: 2,
+  chunkNumber: 4,
   chunkId: 42,
   position: 3,
   indexVersion: 1,
+  content: 'HaozGPT 使用知识库为 Agent 提供可靠上下文。',
+  contentPreview: 'HaozGPT 使用知识库为 Agent 提供可靠上下文。',
 }
 
 /**
@@ -293,7 +361,10 @@ function createApiState(): ApiState {
     conversations: [],
     usageRecords: [],
     apiTokens: [],
+    runDetails: {},
     nextConversationId: 101,
+    nextDebugConversationId: 201,
+    nextImportBatchId: 71,
     nextMessageId: 1001,
     nextRunId: 5001,
     adminSessionRequests: 0,
@@ -360,6 +431,7 @@ function createCompleteApiState(): ApiState {
   }]
   state.agent = {
     id: 3,
+    agentType: 'WORKFLOW',
     name: '客服助手',
     description: '回答产品问题',
     status: 'DRAFT',
@@ -367,6 +439,10 @@ function createCompleteApiState(): ApiState {
     systemPrompt: '只根据可靠信息回答',
     draftVersion: 1,
     knowledgeBaseIds: [11],
+    suggestedQuestions: [],
+    retrievalMode: 'HYBRID',
+    citationTokenBudget: 3000,
+    queryOptimization: true,
     updatedAt: '2026-08-18T08:20:00Z',
   }
   state.workflow = savedWorkflow
@@ -377,6 +453,8 @@ function createCompleteApiState(): ApiState {
     description: '回答产品问题',
     versionNo: 1,
     draftWorkflowVersion: 1,
+    agentType: 'WORKFLOW',
+    suggestedQuestions: [],
     status: 'PUBLISHED',
     publishedAt: '2026-08-18T08:30:00Z',
   }
@@ -386,6 +464,7 @@ function createCompleteApiState(): ApiState {
     agentId: 3,
     agentName: '客服助手',
     publicationVersion: 1,
+    suggestedQuestions: [],
     createdAt: '2026-08-18T08:40:00Z',
     updatedAt: '2026-08-18T08:41:00Z',
     messages: [
@@ -421,6 +500,122 @@ function createCompleteApiState(): ApiState {
 }
 
 /**
+ * 创建可以直接恢复四步预览的导入批次。
+ *
+ * @param state 当前 API 状态
+ * @return 已准备确认的导入批次
+ */
+function createReadyImportBatch(state: ApiState): KnowledgeImportBatch {
+  return {
+    id: state.nextImportBatchId++,
+    knowledgeBaseId: state.knowledgeBase?.id ?? 11,
+    status: 'READY',
+    processingMode: 'QA',
+    chunkStrategy: 'DELIMITER',
+    maxTokens: 800,
+    overlapTokens: 80,
+    delimiters: ['。', '\n\n'],
+    qaModelConfigId: 7,
+    previewGeneration: 1,
+    expiresAt: '2026-08-20T12:00:00Z',
+    createdAt: '2026-08-19T08:00:00Z',
+    updatedAt: '2026-08-19T08:02:00Z',
+    files: [{
+      id: 81,
+      fileOrder: 1,
+      fileName: 'guide.md',
+      contentType: 'text/markdown',
+      contentSize: 54,
+      validationStatus: 'VALID',
+      previewStatus: 'SUCCEEDED',
+      previewGeneration: 1,
+      previewItemCount: 1,
+      qaPairCount: 1,
+      updatedAt: '2026-08-19T08:02:00Z',
+    }],
+  }
+}
+
+/**
+ * 为响应式验收创建对话 Agent 状态。
+ *
+ * @return 已发布且可调试的对话 Agent 状态
+ */
+function createConversationApiState(): ApiState {
+  const state = createCompleteApiState()
+  state.agent = {
+    ...state.agent!,
+    agentType: 'CONVERSATION',
+    openingMessage: '你好，我可以根据产品手册回答问题。',
+    suggestedQuestions: ['如何导入知识？'],
+    retrievalMode: 'HYBRID',
+    minimumRelevance: 0.5,
+    citationTokenBudget: 1800,
+    queryOptimization: true,
+  }
+  state.workflow = undefined
+  state.publication = {
+    ...state.publication!,
+    agentType: 'CONVERSATION',
+    openingMessage: state.agent.openingMessage,
+    suggestedQuestions: [...state.agent.suggestedQuestions],
+  }
+  state.debugConversation = {
+    id: state.nextDebugConversationId++,
+    title: '新对话',
+    agentId: state.agent.id,
+    draftVersion: state.agent.draftVersion,
+    messages: [],
+  }
+  state.importBatch = createReadyImportBatch(state)
+  return state
+}
+
+/**
+ * 创建已脱敏的运行详情响应。
+ *
+ * @param runId 运行主键
+ * @param source 运行来源
+ * @return 运行详情
+ */
+function createRunDetail(
+  runId: number,
+  source: 'DRAFT' | 'PUBLISHED',
+): Record<string, unknown> {
+  return {
+    id: runId,
+    agentId: 3,
+    agentType: 'CONVERSATION',
+    source,
+    definitionVersion: 2,
+    workflowVersion: 2,
+    status: 'SUCCEEDED',
+    durationMs: 64,
+    requestId: `${source.toLowerCase()}-request-${runId}`,
+    steps: [
+      {
+        sequenceNo: 1,
+        nodeId: 'knowledge',
+        nodeType: 'KNOWLEDGE',
+        status: 'SUCCEEDED',
+        durationMs: 18,
+        inputSummary: { retrievalMode: 'HYBRID', knowledgeBaseCount: 1 },
+        outputSummary: { citationCount: 1, topDocument: 'guide.md' },
+      },
+      {
+        sequenceNo: 2,
+        nodeId: 'llm',
+        nodeType: 'LLM',
+        status: 'SUCCEEDED',
+        durationMs: 42,
+        inputSummary: { model: 'qwen-plus', messageCount: 2 },
+        outputSummary: { finishReason: 'stop' },
+      },
+    ],
+  }
+}
+
+/**
  * 为本次运行返回真实节点、文本与去重引用事件。
  *
  * @param route Playwright 路由
@@ -428,7 +623,12 @@ function createCompleteApiState(): ApiState {
  */
 async function fulfillAgentRun(route: Route, runId: number): Promise<void> {
   await fulfillSse(route, [
-    ['run_started', { runId, workflowVersion: 1 }],
+    ['run_started', {
+      runId,
+      agentType: 'CONVERSATION',
+      definitionVersion: 1,
+      workflowVersion: 1,
+    }],
     ['node_started', { nodeId: 'knowledge', nodeType: 'KNOWLEDGE' }],
     ['citation', { citation }],
     ['citation', { citation }],
@@ -636,6 +836,174 @@ async function installAdminApi(
       return
     }
 
+    if (path === '/api/admin/v1/knowledge-bases/11/import-batches' && method === 'POST') {
+      state.importBatch = {
+        id: state.nextImportBatchId++,
+        knowledgeBaseId: 11,
+        status: 'DRAFT',
+        processingMode: 'CHUNK',
+        chunkStrategy: 'PARAGRAPH',
+        maxTokens: 500,
+        overlapTokens: 50,
+        delimiters: [],
+        previewGeneration: 0,
+        expiresAt: '2026-08-20T12:00:00Z',
+        createdAt: '2026-08-19T08:00:00Z',
+        updatedAt: '2026-08-19T08:00:00Z',
+        files: [],
+      }
+      await fulfillJson(route, state.importBatch, 201)
+      return
+    }
+
+    const importBatchMatch = path.match(/^\/api\/admin\/v1\/knowledge-import-batches\/(\d+)$/)
+    if (importBatchMatch && method === 'GET') {
+      if (!state.importBatch || state.importBatch.id !== Number(importBatchMatch[1])) {
+        await fulfillProblem(route, 404, 'knowledge-import-not-found', '导入批次不存在')
+        return
+      }
+      await fulfillJson(route, state.importBatch)
+      return
+    }
+
+    const importFilesMatch = path.match(
+      /^\/api\/admin\/v1\/knowledge-import-batches\/(\d+)\/files$/,
+    )
+    if (importFilesMatch && method === 'POST' && state.importBatch) {
+      state.importBatch = {
+        ...state.importBatch,
+        files: [{
+          id: 81,
+          fileOrder: 1,
+          fileName: 'guide.md',
+          contentType: 'text/markdown',
+          contentSize: 54,
+          validationStatus: 'VALID',
+          previewStatus: 'PENDING',
+          previewGeneration: 0,
+          previewItemCount: 0,
+          qaPairCount: 0,
+          updatedAt: '2026-08-19T08:01:00Z',
+        }],
+        updatedAt: '2026-08-19T08:01:00Z',
+      }
+      await fulfillJson(route, state.importBatch)
+      return
+    }
+
+    const importParametersMatch = path.match(
+      /^\/api\/admin\/v1\/knowledge-import-batches\/(\d+)\/parameters$/,
+    )
+    if (importParametersMatch && method === 'PUT' && state.importBatch) {
+      const payload = request.postDataJSON() as {
+        processingMode: 'CHUNK' | 'QA'
+        chunkStrategy: 'PARAGRAPH' | 'LENGTH' | 'DELIMITER'
+        maxTokens: number
+        overlapTokens: number
+        delimiterText?: string
+        qaModelConfigId?: number
+      }
+      state.importBatch = {
+        ...state.importBatch,
+        status: 'CONFIGURED',
+        processingMode: payload.processingMode,
+        chunkStrategy: payload.chunkStrategy,
+        maxTokens: payload.maxTokens,
+        overlapTokens: payload.overlapTokens,
+        delimiters: (payload.delimiterText ?? '')
+          .split('|')
+          .map(item => item.trim())
+          .filter(Boolean),
+        qaModelConfigId: payload.qaModelConfigId,
+        previewGeneration: state.importBatch.previewGeneration + 1,
+        updatedAt: '2026-08-19T08:02:00Z',
+      }
+      await fulfillJson(route, state.importBatch)
+      return
+    }
+
+    const importPreviewMatch = path.match(
+      /^\/api\/admin\/v1\/knowledge-import-batches\/(\d+)\/preview$/,
+    )
+    if (importPreviewMatch && method === 'POST' && state.importBatch) {
+      state.importBatch = {
+        ...state.importBatch,
+        status: 'READY',
+        files: state.importBatch.files.map(file => ({
+          ...file,
+          previewStatus: 'SUCCEEDED',
+          previewGeneration: state.importBatch!.previewGeneration,
+          previewItemCount: 1,
+          qaPairCount: state.importBatch!.processingMode === 'QA' ? 1 : 0,
+        })),
+        updatedAt: '2026-08-19T08:03:00Z',
+      }
+      await fulfillJson(route, state.importBatch)
+      return
+    }
+
+    if (importPreviewMatch && method === 'GET' && state.importBatch) {
+      await fulfillJson(route, {
+        items: [{
+          id: 91,
+          fileId: state.importBatch.files[0]?.id,
+          itemType: state.importBatch.processingMode,
+          itemNumber: 1,
+          sourceChunkNumber: 4,
+          headingPath: '快速开始 > 导入知识',
+          pageNumber: 2,
+          tokenCount: 42,
+          content: 'HaozGPT 使用知识库为 Agent 提供可靠上下文。',
+          question: '如何导入知识？',
+          answer: '通过四步导入向导完成。',
+          sourceExcerpt: '上传文件、设置参数、预览数据并确认上传。',
+          validationStatus: 'VALID',
+        }],
+        total: 1,
+        page: 1,
+        size: 20,
+        generation: state.importBatch.previewGeneration,
+        batchStatus: state.importBatch.status,
+      })
+      return
+    }
+
+    const importConfirmMatch = path.match(
+      /^\/api\/admin\/v1\/knowledge-import-batches\/(\d+)\/confirm$/,
+    )
+    if (importConfirmMatch && method === 'POST' && state.importBatch) {
+      state.importBatch = { ...state.importBatch, status: 'CONFIRMED' }
+      state.documents = [{
+        id: 51,
+        knowledgeBaseId: 11,
+        fileName: 'guide.md',
+        contentType: 'text/markdown',
+        contentSize: 54,
+        processingStatus: 'AVAILABLE',
+        retryable: false,
+        chunkCount: 1,
+        qaPairCount: state.importBatch.processingMode === 'QA' ? 1 : 0,
+        processingMode: state.importBatch.processingMode,
+        chunkStrategy: state.importBatch.chunkStrategy,
+        activeIndexVersion: 1,
+        attemptCount: 1,
+        maxAttempts: 3,
+        updatedAt: '2026-08-19T08:04:00Z',
+      }]
+      if (state.knowledgeBase) {
+        state.knowledgeBase.activeIndexVersion = 1
+      }
+      await fulfillJson(route, {
+        batchId: state.importBatch.id,
+        knowledgeBaseId: 11,
+        status: 'CONFIRMED',
+        targetIndexVersion: 1,
+        documentIds: [51],
+        confirmedAt: '2026-08-19T08:04:00Z',
+      })
+      return
+    }
+
     if (path === '/api/admin/v1/knowledge-bases/11/documents' && method === 'POST') {
       const document: KnowledgeDocument = {
         id: 51,
@@ -681,15 +1049,27 @@ async function installAdminApi(
     }
 
     if (path === '/api/admin/v1/agents' && method === 'POST') {
-      const payload = request.postDataJSON() as Omit<
+      const payload = request.postDataJSON() as Pick<
         Agent,
-        'id' | 'status' | 'draftVersion' | 'updatedAt'
+        | 'agentType'
+        | 'name'
+        | 'description'
+        | 'modelConfigId'
+        | 'systemPrompt'
+        | 'knowledgeBaseIds'
       >
       state.agent = {
         id: 3,
         ...payload,
         status: 'DRAFT',
-        draftVersion: 0,
+        draftVersion: 1,
+        openingMessage: '',
+        suggestedQuestions: [],
+        retrievalMode: 'HYBRID',
+        minimumRelevance: null,
+        citationTokenBudget: 3000,
+        rerankModelConfigId: null,
+        queryOptimization: false,
         updatedAt: '2026-08-18T08:20:00Z',
       }
       await fulfillJson(route, state.agent, 201)
@@ -712,6 +1092,112 @@ async function installAdminApi(
         updatedAt: '2026-08-18T08:22:00Z',
       }
       await fulfillJson(route, state.agent)
+      return
+    }
+
+    if (path === '/api/admin/v1/agents/3/conversation-draft' && method === 'GET') {
+      if (!state.agent || state.agent.agentType !== 'CONVERSATION') {
+        await fulfillProblem(route, 409, 'agent-type-mismatch', 'Agent 类型不匹配')
+        return
+      }
+      await fulfillJson(route, state.agent)
+      return
+    }
+
+    if (path === '/api/admin/v1/agents/3/conversation-draft' && method === 'PUT') {
+      if (!state.agent || state.agent.agentType !== 'CONVERSATION') {
+        await fulfillProblem(route, 409, 'agent-type-mismatch', 'Agent 类型不匹配')
+        return
+      }
+      state.agent = {
+        ...state.agent,
+        ...(request.postDataJSON() as Partial<Agent>),
+        draftVersion: state.agent.draftVersion + 1,
+        updatedAt: '2026-08-19T08:20:00Z',
+      }
+      await fulfillJson(route, state.agent)
+      return
+    }
+
+    if (path === '/api/admin/v1/agents/3/debug-conversations' && method === 'POST') {
+      state.debugConversation = {
+        id: state.nextDebugConversationId++,
+        title: '新对话',
+        agentId: 3,
+        draftVersion: state.agent?.draftVersion ?? 1,
+        messages: [],
+      }
+      await fulfillJson(route, state.debugConversation, 201)
+      return
+    }
+
+    const debugConversationMatch = path.match(
+      /^\/api\/admin\/v1\/agents\/3\/debug-conversations\/(\d+)$/,
+    )
+    if (debugConversationMatch && method === 'GET') {
+      if (!state.debugConversation
+        || state.debugConversation.id !== Number(debugConversationMatch[1])) {
+        await fulfillProblem(route, 404, 'debug-conversation-not-found', '调试会话不存在')
+        return
+      }
+      await fulfillJson(route, state.debugConversation)
+      return
+    }
+
+    if (debugConversationMatch && method === 'DELETE') {
+      state.debugConversation = undefined
+      await route.fulfill({ status: 204 })
+      return
+    }
+
+    const debugRunMatch = path.match(
+      /^\/api\/admin\/v1\/agents\/3\/debug-conversations\/(\d+)\/runs$/,
+    )
+    if (debugRunMatch && method === 'POST') {
+      const payload = request.postDataJSON() as { message: string }
+      const runId = state.nextRunId++
+      const createdAt = '2026-08-19T08:25:00Z'
+      state.debugConversation?.messages.push(
+        {
+          id: state.nextMessageId++,
+          role: 'USER',
+          content: payload.message,
+          citations: [],
+          createdAt,
+        },
+        {
+          id: state.nextMessageId++,
+          role: 'ASSISTANT',
+          content: '## 可靠回答\n\n请通过四步导入向导准备知识。',
+          runId,
+          citations: [citation],
+          createdAt,
+        },
+      )
+      state.runDetails[runId] = createRunDetail(runId, 'DRAFT')
+      state.usageRecords.unshift({
+        id: runId,
+        agentId: 3,
+        agentName: state.agent?.name ?? '客服助手',
+        workflowSource: 'DRAFT',
+        workflowVersion: state.agent?.draftVersion ?? 1,
+        status: 'SUCCEEDED',
+        startedAt: createdAt,
+        durationMs: 64,
+        requestId: `debug-request-${runId}`,
+      })
+      await fulfillAgentRun(route, runId)
+      return
+    }
+
+    const runDetailMatch = path.match(/^\/api\/admin\/v1\/agent-runs\/(\d+)$/)
+    if (runDetailMatch && method === 'GET') {
+      const detail = state.runDetails[Number(runDetailMatch[1])]
+      if (!detail) {
+        await fulfillProblem(route, 404, 'agent-run-not-found', '运行记录不存在')
+        return
+      }
+      await fulfillJson(route, detail)
       return
     }
 
@@ -793,6 +1279,9 @@ async function installAdminApi(
         description: state.agent?.description ?? '回答产品问题',
         versionNo: 1,
         draftWorkflowVersion: state.agent?.draftVersion ?? 1,
+        agentType: state.agent?.agentType,
+        openingMessage: state.agent?.openingMessage,
+        suggestedQuestions: [...(state.agent?.suggestedQuestions ?? [])],
         status: 'PUBLISHED',
         publishedAt: '2026-08-18T08:30:00Z',
       }
@@ -858,6 +1347,8 @@ async function installAdminApi(
         agentId: state.publication.agentId,
         agentName: state.publication.name,
         publicationVersion: state.publication.versionNo,
+        openingMessage: state.publication.openingMessage,
+        suggestedQuestions: [...(state.publication.suggestedQuestions ?? [])],
         createdAt: now,
         updatedAt: now,
         messages: [],
@@ -950,6 +1441,7 @@ async function installAdminApi(
         durationMs: 64,
         requestId: `portal-request-${runId}`,
       })
+      state.runDetails[runId] = createRunDetail(runId, 'PUBLISHED')
       await fulfillAgentRun(route, runId)
       return
     }
@@ -980,6 +1472,8 @@ async function installPublicApi(page: Page): Promise<() => number> {
         name: '客服助手',
         description: '回答产品问题',
         versionNo: 1,
+        openingMessage: '你好，我可以回答产品问题。',
+        suggestedQuestions: [],
       })
       return
     }
@@ -1017,6 +1511,13 @@ async function expectNoPageOverflow(page: Page): Promise<void> {
 }
 
 test('管理员完成模型、知识库、Agent、门户和使用记录闭环', async ({ page }) => {
+  const unhandledErrors: string[] = []
+  page.on('console', (message) => {
+    if (message.type() === 'error') {
+      unhandledErrors.push(`console: ${message.text()}`)
+    }
+  })
+  page.on('pageerror', error => unhandledErrors.push(`page: ${error.message}`))
   const state = await installAdminApi(page)
   await page.goto('/')
 
@@ -1025,6 +1526,7 @@ test('管理员完成模型、知识库、Agent、门户和使用记录闭环', 
   await expect(page).toHaveURL(/\/portal$/)
   await expect(page.getByRole('heading', { name: '开始一段新对话' })).toBeVisible()
   await expect(page.getByTestId('nav-portal')).toHaveAttribute('aria-current', 'page')
+  unhandledErrors.length = 0
 
   await page.getByTestId('nav-account').click()
   await expect(page).toHaveURL(/\/account\/profile$/)
@@ -1068,14 +1570,42 @@ test('管理员完成模型、知识库、Agent、门户和使用记录闭环', 
   await knowledgeForm.getByRole('button', { name: '创建并导入文档' }).click()
   await expect(page).toHaveURL(/\/knowledge\/11\/datasets$/)
 
-  await page.getByLabel('选择文档').setInputFiles({
+  await page.getByTestId('knowledge-import-button').click()
+  await expect(page).toHaveURL(/\/knowledge\/11\/datasets\/import\/71\/files$/)
+  await page.getByTestId('knowledge-import-file-input').setInputFiles({
     name: 'guide.md',
     mimeType: 'text/markdown',
     buffer: Buffer.from('# 快速开始\n\nHaozGPT 使用知识库回答问题。'),
   })
-  await page.getByTestId('upload-form').getByRole('button', { name: '上传文档' }).click()
-  await expect(page.getByRole('row').filter({ hasText: 'guide.md' })).toContainText('可用')
-  await expect(page.getByRole('row').filter({ hasText: 'guide.md' })).toContainText('1')
+  await page.getByTestId('upload-import-files').click()
+  await expect(page.getByRole('row').filter({ hasText: 'guide.md' })).toContainText('已通过')
+  await page.getByTestId('files-next-button').click()
+  await expect(page).toHaveURL(/\/knowledge\/11\/datasets\/import\/71\/parameters$/)
+
+  await page.getByTestId('processing-mode-qa').check()
+  await page.getByTestId('chunk-strategy-delimiter').check()
+  await page.locator('input[name="maxTokens"]').fill('800')
+  await page.locator('input[name="overlapTokens"]').fill('80')
+  await page.locator('textarea[name="delimiterText"]').fill('。|\n\n')
+  await page.locator('select[name="qaModelConfigId"]').selectOption('7')
+  await page.getByTestId('parameters-next-button').click()
+  await expect(page).toHaveURL(/\/knowledge\/11\/datasets\/import\/71\/preview$/)
+  await expect(page.getByText('如何导入知识？')).toBeVisible()
+  await expect(page.getByText('通过四步导入向导完成。')).toBeVisible()
+  await expect(page.getByText('快速开始 > 导入知识')).toBeVisible()
+  await expect(page.getByText(/第 2 页 · 分片 4/)).toBeVisible()
+
+  await page.getByTestId('preview-next-button').click()
+  await expect(page).toHaveURL(/\/knowledge\/11\/datasets\/import\/71\/confirm$/)
+  await expect(page.getByText('问答与提取')).toBeVisible()
+  await expect(page.getByText('按指定分隔符分块')).toBeVisible()
+  await page.getByTestId('confirm-import-button').click()
+  await expect(page).toHaveURL(/\/knowledge\/11\/datasets\?imported=1$/)
+  await expect(page.getByText('文件已进入正式处理队列')).toBeVisible()
+  const documentRow = page.getByRole('row').filter({ hasText: 'guide.md' })
+  await expect(documentRow).toContainText('问答与提取')
+  await expect(documentRow).toContainText('指定分隔符')
+  await expect(documentRow).toContainText('1 个问答')
 
   await page.getByTestId('knowledge-nav-search').click()
   await expect(page).toHaveURL(/\/knowledge\/11\/search$/)
@@ -1088,6 +1618,7 @@ test('管理员完成模型、知识库、Agent、门户和使用记录闭环', 
   await page.getByTestId('nav-workbench').click()
   await expect(page.getByRole('heading', { name: '工作台' })).toBeVisible()
   await page.getByRole('link', { name: '创建 Agent' }).click()
+  await page.getByTestId('agent-type-conversation').click()
   const agentForm = page.getByTestId('agent-create-form')
   await agentForm.locator('input[name="agentName"]').fill('客服助手')
   await agentForm.locator('input[name="agentDescription"]').fill('回答产品问题')
@@ -1095,23 +1626,22 @@ test('管理员完成模型、知识库、Agent、门户和使用记录闭环', 
   await agentForm.locator('textarea[name="agentSystemPrompt"]').fill('只根据可靠信息回答')
   await agentForm.getByRole('checkbox', { name: '产品手册' }).check()
   await agentForm.getByRole('button', { name: '创建并继续配置' }).click()
-  await expect(page).toHaveURL(/\/workbench\/agents\/3\/settings$/)
+  await expect(page).toHaveURL(/\/workbench\/agents\/3\/conversation/)
 
-  const configurationForm = page.getByTestId('agent-config-form')
-  await configurationForm.locator('input[name="configAgentDescription"]')
+  const configurationForm = page.getByTestId('conversation-config-form')
+  await configurationForm.locator('textarea[name="conversationDescription"]')
     .fill('回答产品与售后问题')
+  await configurationForm.locator('textarea[name="conversationOpeningMessage"]')
+    .fill('你好，我可以根据产品手册回答问题。')
+  await configurationForm.getByRole('button', { name: '增加预设问题' }).click()
+  await configurationForm.locator('input[name="suggestedQuestion-0"]')
+    .fill('如何导入知识？')
+  await configurationForm.locator('input[name="conversationMinimumRelevance"]').fill('0.5')
+  await configurationForm.locator('input[name="conversationCitationTokenBudget"]').fill('1800')
+  await configurationForm.locator('input[name="conversationQueryOptimization"]').check()
   await configurationForm.getByRole('button', { name: '保存配置' }).click()
-  await expect(page.getByText('Agent 配置已保存')).toBeVisible()
+  await expect(page.getByText('已保存草稿 v2')).toBeVisible()
 
-  await page.getByTestId('agent-nav-workflow').click()
-  await expect(page).toHaveURL(/\/workbench\/agents\/3\/workflow$/)
-  await expect(page.getByLabel('工作流画布')).toBeVisible()
-  await expect(page.getByTestId('save-workflow-button')).toBeEnabled()
-  await page.getByTestId('save-workflow-button').click()
-  await expect(page.getByText('草稿 v1')).toBeVisible()
-
-  await page.getByTestId('agent-nav-debug').click()
-  await expect(page).toHaveURL(/\/workbench\/agents\/3\/debug$/)
   await page.getByLabel('输入消息').fill('怎么使用知识库？')
   await page.getByRole('button', { name: '发送消息' }).click()
   await expect(page.locator('.chat-markdown h2', { hasText: '可靠回答' })).toBeVisible()
@@ -1120,9 +1650,30 @@ test('管理员完成模型、知识库、Agent、门户和使用记录闭环', 
   await expect(page.getByText('guide.md').first()).toBeVisible()
   await expect(page.locator('.chat-markdown script')).toHaveCount(0)
 
-  await page.getByTestId('agent-nav-publish').click()
+  await page.getByRole('article')
+    .filter({ hasText: '可靠回答' })
+    .getByRole('button', { name: /guide\.md/ })
+    .click()
+  const debugSource = page.getByTestId('citation-source-drawer')
+  await expect(debugSource).toContainText('快速开始')
+  await expect(debugSource).toContainText('第 2 页')
+  await expect(debugSource).toContainText('第 4 个分片')
+  await expect(debugSource).toContainText('HaozGPT 使用知识库')
+  await expect(debugSource).not.toContainText('未标注')
+  await debugSource.getByRole('button', { name: '关闭引用来源' }).click()
+
+  await page.getByTestId('open-run-detail').click()
+  const debugRunDetail = page.getByTestId('run-detail-drawer')
+  await expect(debugRunDetail).toContainText('完整执行记录')
+  await expect(debugRunDetail).toContainText('KNOWLEDGE')
+  await expect(debugRunDetail).toContainText('HYBRID')
+  await expect(debugRunDetail).not.toContainText('只根据可靠信息回答')
+  await debugRunDetail.getByRole('button', { name: '关闭运行详情' }).click()
+
+  await page.getByTestId('save-and-publish-conversation').click()
+  await expect(page.getByText('已发布 v1')).toBeVisible()
+  await page.getByRole('button', { name: '发布管理' }).click()
   await expect(page).toHaveURL(/\/workbench\/agents\/3\/publish$/)
-  await page.getByRole('button', { name: '发布当前草稿' }).click()
   await expect(page.getByText('线上版本 v1')).toBeVisible()
   await page.getByLabel('Token 名称').fill('验收 Token')
   await page.getByTestId('api-token-form').getByRole('button', { name: '创建 Token' }).click()
@@ -1137,6 +1688,22 @@ test('管理员完成模型、知识库、Agent、门户和使用记录闭环', 
   await expect(page.locator('.chat-markdown h2', { hasText: '可靠回答' })).toBeVisible()
   await expect(page.getByTestId('run-panel')).toContainText('2 / 2 节点')
   await expect(page.getByText('guide.md').first()).toBeVisible()
+
+  const portalAnswer = page.getByRole('article').filter({ hasText: '可靠回答' }).last()
+  await portalAnswer.getByRole('button', { name: /guide\.md/ }).click()
+  const portalSource = page.getByTestId('citation-source-drawer')
+  await expect(portalSource).toContainText('快速开始')
+  await expect(portalSource).toContainText('第 2 页')
+  await expect(portalSource).toContainText('第 4 个分片')
+  await portalSource.getByRole('button', { name: '关闭引用来源' }).click()
+
+  await page.getByTestId('open-run-detail').click()
+  const portalRunDetail = page.getByTestId('run-detail-drawer')
+  await expect(portalRunDetail).toContainText('KNOWLEDGE')
+  await portalRunDetail.getByRole('button', { name: /LLM/ }).click()
+  await expect(portalRunDetail).toContainText('qwen-plus')
+  await expect(portalRunDetail).not.toContainText('API Key')
+  await portalRunDetail.getByRole('button', { name: '关闭运行详情' }).click()
 
   await page.reload()
   await expect(page).toHaveURL(/\/portal\/chats\/101$/)
@@ -1165,6 +1732,7 @@ test('管理员完成模型、知识库、Agent、门户和使用记录闭环', 
     .toContainText('正式发布')
   await expect(page.getByRole('main')).not.toContainText('费用')
   await expect(page.getByRole('main')).not.toContainText('Token 用量')
+  expect(unhandledErrors).toEqual([])
 })
 
 test('深层路由登录回跳、刷新和浏览器前进后退保持资源上下文', async ({ page }) => {
@@ -1268,13 +1836,14 @@ for (const viewport of platformViewports) {
   test(`四区平台在 ${viewport.width}x${viewport.height} 保持可达且无页面级溢出`, async ({
     page,
   }, testInfo) => {
-    const consoleErrors: string[] = []
+    const unhandledErrors: string[] = []
     page.on('console', (message) => {
       if (message.type() === 'error') {
-        consoleErrors.push(message.text())
+        unhandledErrors.push(`console: ${message.text()}`)
       }
     })
-    const apiState = createCompleteApiState()
+    page.on('pageerror', error => unhandledErrors.push(`page: ${error.message}`))
+    const apiState = createConversationApiState()
     apiState.logoutShouldFail = viewport.width <= 720
     await installAdminApi(page, apiState)
     await page.setViewportSize({ width: viewport.width, height: viewport.height })
@@ -1308,6 +1877,18 @@ for (const viewport of platformViewports) {
         testId: 'nav-account',
         selector: '.profile-page h1',
         expectedText: '个人信息',
+      },
+      {
+        path: '/workbench/agents/3/conversation',
+        testId: 'nav-workbench',
+        selector: '.conversation-editor__identity strong',
+        expectedText: '客服助手',
+      },
+      {
+        path: `/knowledge/11/datasets/import/${apiState.importBatch!.id}/preview`,
+        testId: 'nav-knowledge',
+        selector: '.import-step__heading h1',
+        expectedText: '数据预览',
       },
     ]
 
@@ -1359,13 +1940,11 @@ for (const viewport of platformViewports) {
       await page.getByRole('button', { name: '关闭会话列表' }).first().click()
       await expect(conversationDrawer).toBeHidden()
 
-      await page.goto('/workbench/agents/3/workflow')
-      await page.getByTestId('mobile-workflow-panel-library').click()
-      await expect(page.getByLabel('工作流节点库')).toBeVisible()
-      await page.getByTestId('mobile-workflow-panel-canvas').click()
-      await expect(page.getByLabel('工作流画布')).toBeVisible()
-      await page.getByTestId('mobile-workflow-panel-inspector').click()
-      await expect(page.getByLabel('节点配置')).toBeVisible()
+      await page.goto('/workbench/agents/3/conversation')
+      await page.getByRole('button', { name: '配置', exact: true }).click()
+      await expect(page.getByTestId('conversation-config-pane')).toBeVisible()
+      await page.getByRole('button', { name: '调试', exact: true }).click()
+      await expect(page.getByTestId('conversation-debug-pane')).toBeVisible()
       await expectNoPageOverflow(page)
     }
 
@@ -1374,13 +1953,18 @@ for (const viewport of platformViewports) {
       path: resolve(visualOutputDirectory, `${viewport.name}-portal.png`),
       fullPage: true,
     })
-    await page.goto('/workbench/agents/3/workflow')
+    await page.goto('/workbench/agents/3/conversation')
     await page.screenshot({
-      path: resolve(visualOutputDirectory, `${viewport.name}-workflow.png`),
+      path: resolve(visualOutputDirectory, `${viewport.name}-conversation-agent.png`),
+      fullPage: true,
+    })
+    await page.goto(`/knowledge/11/datasets/import/${apiState.importBatch!.id}/preview`)
+    await page.screenshot({
+      path: resolve(visualOutputDirectory, `${viewport.name}-knowledge-import.png`),
       fullPage: true,
     })
 
-    expect(consoleErrors).toEqual([])
+    expect(unhandledErrors).toEqual([])
   })
 }
 

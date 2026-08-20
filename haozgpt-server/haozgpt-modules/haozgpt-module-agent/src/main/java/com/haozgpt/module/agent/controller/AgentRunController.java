@@ -10,6 +10,7 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
+import java.time.Instant;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -80,6 +81,10 @@ public class AgentRunController {
     public record AgentRunEventSchema(
             String eventType,
             Long runId,
+            String agentType,
+            Long definitionVersion,
+            Long workflowVersion,
+            Instant startedAt,
             String nodeId,
             String nodeType,
             JsonNode output,

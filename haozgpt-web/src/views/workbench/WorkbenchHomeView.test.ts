@@ -37,6 +37,7 @@ describe('工作台 Agent 列表', () => {
         name: '客服助手',
         description: '回答产品问题',
         status: 'DRAFT',
+        agentType: 'CONVERSATION',
         draftVersion: 4,
         updatedAt: '2026-08-18T06:30:00Z',
       },
@@ -44,6 +45,7 @@ describe('工作台 Agent 列表', () => {
         id: 8,
         name: '运营助手',
         status: 'DRAFT',
+        agentType: 'WORKFLOW',
         draftVersion: 1,
       },
     ]))
@@ -64,6 +66,7 @@ describe('工作台 Agent 列表', () => {
         { path: '/workbench', component: WorkbenchHomeView },
         { path: '/workbench/agents/new', component: { template: '<div />' } },
         { path: '/workbench/agents/:agentId/settings', component: { template: '<div />' } },
+        { path: '/workbench/agents/:agentId/conversation', component: { template: '<div />' } },
       ],
     })
     await router.push('/workbench')
@@ -78,8 +81,22 @@ describe('工作台 Agent 列表', () => {
     expect(wrapper.text()).toContain('线上 v2')
     expect(wrapper.text()).toContain('草稿 v4')
     expect(wrapper.text()).toContain('更新于')
+    expect(wrapper.text()).toContain('对话 Agent')
+    expect(wrapper.text()).toContain('工作流 Agent')
+    expect(wrapper.get('[aria-label="配置 Agent 客服助手"]').attributes('href'))
+      .toBe('/workbench/agents/7/conversation')
+    expect(wrapper.get('[aria-label="配置 Agent 运营助手"]').attributes('href'))
+      .toBe('/workbench/agents/8/settings')
     expect(wrapper.get('[data-testid="archive-agent-7"]').attributes('disabled')).toBeDefined()
     expect(wrapper.get('[data-testid="archive-agent-8"]').attributes('disabled')).toBeUndefined()
+
+    await wrapper.get('[data-testid="agent-filter-conversation"]').trigger('click')
+    expect(wrapper.text()).toContain('客服助手')
+    expect(wrapper.text()).not.toContain('运营助手')
+
+    await wrapper.get('[data-testid="agent-filter-workflow"]').trigger('click')
+    expect(wrapper.text()).not.toContain('客服助手')
+    expect(wrapper.text()).toContain('运营助手')
   })
 
   it('确认后归档未发布 Agent 并从默认列表移除', async () => {
@@ -87,6 +104,7 @@ describe('工作台 Agent 列表', () => {
       id: 8,
       name: '运营助手',
       status: 'DRAFT',
+      agentType: 'WORKFLOW',
       draftVersion: 1,
     }]))
     fetchMock.mockResolvedValueOnce(response(404, {

@@ -1,8 +1,12 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue'
-import { ArrowLeft, Bot, LoaderCircle, Plus } from '@lucide/vue'
+import { ArrowLeft, Bot, LoaderCircle, MessageCircle, Plus, Workflow } from '@lucide/vue'
 import { useRouter } from 'vue-router'
 import { apiErrorMessage, apiRequest } from '../../api'
+import {
+  agentEditorPath,
+  type AgentType,
+} from './agentContext'
 
 interface ModelSummary {
   id: number
@@ -23,6 +27,7 @@ interface KnowledgeBaseSummary {
 
 interface CreatedAgent {
   id: number
+  agentType: AgentType
 }
 
 const router = useRouter()
@@ -31,6 +36,7 @@ const knowledgeBases = ref<KnowledgeBaseSummary[]>([])
 const isLoading = ref(true)
 const isSaving = ref(false)
 const pageError = ref('')
+const selectedAgentType = ref<AgentType>()
 
 const form = reactive({
   name: '',
@@ -66,9 +72,10 @@ async function loadOptions(): Promise<void> {
  * 创建 Agent 后进入独立基础配置页。
  */
 async function createAgent(): Promise<void> {
-  if (isSaving.value || !form.modelConfigId) {
+  if (isSaving.value || !form.modelConfigId || !selectedAgentType.value) {
     return
   }
+  const agentType = selectedAgentType.value
   isSaving.value = true
   pageError.value = ''
   try {
@@ -80,9 +87,13 @@ async function createAgent(): Promise<void> {
         modelConfigId: form.modelConfigId,
         systemPrompt: form.systemPrompt.trim(),
         knowledgeBaseIds: [...form.knowledgeBaseIds],
+        agentType,
       }),
     })
-    await router.push(`/workbench/agents/${agent.id}/settings`)
+    await router.push(agentEditorPath({
+      id: agent.id,
+      agentType,
+    }))
   } catch (error) {
     pageError.value = apiErrorMessage(error, '创建 Agent 失败')
   } finally {
@@ -102,7 +113,7 @@ onMounted(loadOptions)
       <div>
         <span>NEW AGENT</span>
         <h1>创建 Agent</h1>
-        <p>先建立基础草稿，随后分别配置工作流、调试和发布。</p>
+        <p>先选择构建方式，再填写基础配置。</p>
       </div>
     </header>
 
@@ -111,6 +122,27 @@ onMounted(loadOptions)
       正在加载创建选项
     </div>
 
+    <section v-else-if="!selectedAgentType" class="agent-create__types">
+      <button
+        type="button"
+        data-testid="agent-type-conversation"
+        @click="selectedAgentType = 'CONVERSATION'"
+      >
+        <MessageCircle :size="22" />
+        <strong>对话 Agent</strong>
+        <span>配置模型、提示词和知识库，在同一页面完成真实对话调试。</span>
+      </button>
+      <button
+        type="button"
+        data-testid="agent-type-workflow"
+        @click="selectedAgentType = 'WORKFLOW'"
+      >
+        <Workflow :size="22" />
+        <strong>工作流 Agent</strong>
+        <span>使用可视化节点编排复杂流程、工具和技能。</span>
+      </button>
+    </section>
+
     <form
       v-else
       class="agent-create__form"
@@ -118,7 +150,13 @@ onMounted(loadOptions)
       @submit.prevent="createAgent"
     >
       <section>
-        <div class="agent-create__section-title"><Bot :size="16" /><strong>基础信息</strong></div>
+        <div class="agent-create__section-title">
+          <Bot :size="16" />
+          <strong>
+            {{ selectedAgentType === 'CONVERSATION' ? '对话 Agent' : '工作流 Agent' }}
+          </strong>
+          <button type="button" @click="selectedAgentType = undefined">重新选择</button>
+        </div>
         <div class="agent-create__grid">
           <label>
             <span>Agent 名称</span>
@@ -231,6 +269,46 @@ onMounted(loadOptions)
   margin: 18px auto 0;
 }
 
+.agent-create__types {
+  max-width: 880px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin: 22px auto 0;
+}
+
+.agent-create__types button {
+  min-width: 0;
+  min-height: 150px;
+  display: grid;
+  align-content: center;
+  justify-items: start;
+  gap: 9px;
+  padding: 22px;
+  color: #344054;
+  text-align: left;
+  background: #ffffff;
+  border: 1px solid var(--color-line);
+  border-radius: 7px;
+}
+
+.agent-create__types button:hover,
+.agent-create__types button:focus-visible {
+  color: var(--color-accent-strong);
+  border-color: #9eb8ed;
+  background: #f7f9ff;
+}
+
+.agent-create__types strong {
+  font-size: 14px;
+}
+
+.agent-create__types span {
+  color: var(--color-muted);
+  font-size: 10px;
+  line-height: 1.7;
+}
+
 .agent-create__form > section {
   padding: 18px 0;
   border-bottom: 1px solid var(--color-line);
@@ -243,6 +321,15 @@ onMounted(loadOptions)
   margin-bottom: 13px;
   color: #344054;
   font-size: 11px;
+}
+
+.agent-create__section-title button {
+  margin-left: auto;
+  padding: 4px 7px;
+  color: var(--color-accent-strong);
+  background: transparent;
+  border: 0;
+  font-size: 9px;
 }
 
 .agent-create__grid {
@@ -365,7 +452,8 @@ onMounted(loadOptions)
   }
 
   .agent-create__grid,
-  .agent-create__options {
+  .agent-create__options,
+  .agent-create__types {
     grid-template-columns: 1fr;
   }
 

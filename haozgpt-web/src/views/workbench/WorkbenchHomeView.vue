@@ -12,12 +12,17 @@ import {
   Wrench,
 } from '@lucide/vue'
 import { ApiError, apiErrorMessage, apiRequest } from '../../api'
+import {
+  agentEditorPath,
+  type AgentType,
+} from './agentContext'
 
 interface AgentSummary {
   id: number
   name: string
   description?: string
   status: string
+  agentType: AgentType
   draftVersion: number
   updatedAt?: string
 }
@@ -36,17 +41,20 @@ interface AgentListItem extends AgentSummary {
 
 const agents = ref<AgentListItem[]>([])
 const searchQuery = ref('')
+const typeFilter = ref<'ALL' | AgentType>('ALL')
 const isLoading = ref(true)
 const archivingId = ref<number>()
 const pageError = ref('')
 
 const filteredAgents = computed(() => {
   const query = searchQuery.value.trim().toLocaleLowerCase()
-  return query
-    ? agents.value.filter(agent =>
-      agent.name.toLocaleLowerCase().includes(query)
-      || agent.description?.toLocaleLowerCase().includes(query))
-    : agents.value
+  return agents.value.filter(agent => {
+    const matchesType = typeFilter.value === 'ALL' || agent.agentType === typeFilter.value
+    const matchesQuery = !query
+      || agent.name.toLocaleLowerCase().includes(query)
+      || agent.description?.toLocaleLowerCase().includes(query)
+    return matchesType && matchesQuery
+  })
 })
 
 /**
@@ -141,6 +149,32 @@ onMounted(loadAgents)
         <Search :size="15" />
         <input v-model="searchQuery" type="search" placeholder="搜索 Agent" aria-label="搜索 Agent" />
       </label>
+      <div class="workbench-home__filters" aria-label="Agent 类型筛选">
+        <button
+          type="button"
+          data-testid="agent-filter-all"
+          :class="{ active: typeFilter === 'ALL' }"
+          @click="typeFilter = 'ALL'"
+        >
+          全部
+        </button>
+        <button
+          type="button"
+          data-testid="agent-filter-conversation"
+          :class="{ active: typeFilter === 'CONVERSATION' }"
+          @click="typeFilter = 'CONVERSATION'"
+        >
+          对话
+        </button>
+        <button
+          type="button"
+          data-testid="agent-filter-workflow"
+          :class="{ active: typeFilter === 'WORKFLOW' }"
+          @click="typeFilter = 'WORKFLOW'"
+        >
+          工作流
+        </button>
+      </div>
       <span>{{ filteredAgents.length }} 个 Agent</span>
     </div>
 
@@ -161,6 +195,9 @@ onMounted(loadAgents)
         <div class="agent-list__body">
           <div>
             <h2>{{ agent.name }}</h2>
+            <span class="agent-type">
+              {{ agent.agentType === 'CONVERSATION' ? '对话 Agent' : '工作流 Agent' }}
+            </span>
             <span v-if="agent.publication" class="status status--online">
               线上 v{{ agent.publication.versionNo }}
             </span>
@@ -182,7 +219,7 @@ onMounted(loadAgents)
             <ExternalLink :size="15" />
           </RouterLink>
           <RouterLink
-            :to="`/workbench/agents/${agent.id}/settings`"
+            :to="agentEditorPath(agent)"
             title="配置 Agent"
             :aria-label="`配置 Agent ${agent.name}`"
           >
@@ -305,6 +342,30 @@ onMounted(loadAgents)
   font-size: 10px;
 }
 
+.workbench-home__filters {
+  display: flex;
+  align-items: center;
+  padding: 3px;
+  background: #eef1f5;
+  border-radius: 6px;
+}
+
+.workbench-home__filters button {
+  min-height: 28px;
+  padding: 0 10px;
+  color: #687487;
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  font-size: 9px;
+}
+
+.workbench-home__filters button.active {
+  color: #244f9f;
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgb(16 24 40 / 8%);
+}
+
 .agent-list {
   display: grid;
   gap: 8px;
@@ -358,6 +419,16 @@ onMounted(loadAgents)
   padding: 2px 5px;
   color: #7a8595;
   background: #f1f3f6;
+  border-radius: 4px;
+  font-size: 8px;
+  font-weight: 750;
+}
+
+.agent-type {
+  flex: 0 0 auto;
+  padding: 2px 5px;
+  color: #315d9d;
+  background: #edf3ff;
   border-radius: 4px;
   font-size: 8px;
   font-weight: 750;
@@ -445,6 +516,16 @@ onMounted(loadAgents)
 
   .workbench-home__actions {
     flex-wrap: wrap;
+  }
+
+  .workbench-home__toolbar {
+    align-items: stretch;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .workbench-home__filters {
+    align-self: flex-start;
   }
 
   .agent-list article {

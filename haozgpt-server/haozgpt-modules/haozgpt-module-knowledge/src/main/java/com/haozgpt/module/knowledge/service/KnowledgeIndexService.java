@@ -2,6 +2,9 @@ package com.haozgpt.module.knowledge.service;
 
 import com.haozgpt.module.knowledge.repository.KnowledgeIndexRepository;
 import com.haozgpt.module.knowledge.repository.KnowledgeIndexRepository.IndexInput;
+import com.haozgpt.module.knowledge.repository.KnowledgeImportJobRepository;
+import com.haozgpt.module.knowledge.repository.KnowledgeImportJobRepository.ImportJob;
+import com.haozgpt.module.knowledge.repository.KnowledgeImportRepository.ConfirmedBuild;
 import com.haozgpt.module.knowledge.repository.KnowledgeJobRepository;
 import com.haozgpt.module.knowledge.repository.KnowledgeJobRepository.KnowledgeJob;
 import com.haozgpt.vector.core.model.VectorRecord;
@@ -18,6 +21,7 @@ public class KnowledgeIndexService {
 
     private final KnowledgeIndexRepository repository;
     private final KnowledgeJobRepository jobRepository;
+    private final KnowledgeImportJobRepository importJobRepository;
     private final KnowledgeModelInvoker modelInvoker;
     private final VectorStore vectorStore;
 
@@ -26,16 +30,19 @@ public class KnowledgeIndexService {
      *
      * @param repository 索引仓储
      * @param jobRepository 任务仓储
+     * @param importJobRepository 导入任务仓储
      * @param modelInvoker 模型调用器
      * @param vectorStore 向量存储端口
      */
     public KnowledgeIndexService(
             KnowledgeIndexRepository repository,
             KnowledgeJobRepository jobRepository,
+            KnowledgeImportJobRepository importJobRepository,
             KnowledgeModelInvoker modelInvoker,
             VectorStore vectorStore) {
         this.repository = repository;
         this.jobRepository = jobRepository;
+        this.importJobRepository = importJobRepository;
         this.modelInvoker = modelInvoker;
         this.vectorStore = vectorStore;
     }
@@ -138,6 +145,58 @@ public class KnowledgeIndexService {
     }
 
     /**
+     * 为整批确认导入生成一个完整向量版本。
+     *
+     * @param build 整批构建上下文
+     * @param job 当前导入任务租约
+     * @param leaseOwned 当前工作线程是否仍持有租约
+     */
+    public void buildImportBatch(
+            ConfirmedBuild build,
+            ImportJob job,
+            BooleanSupplier leaseOwned) {
+        requireLease(leaseOwned);
+        importJobRepository.executeWithLease(
+                job,
+                () -> vectorStore.deleteVersion(
+                        NAMESPACE,
+                        build.knowledgeBaseId(),
+                        build.targetIndexVersion()));
+        List<IndexInput> inputs = repository.prepareImportVersion(
+                job,
+                build.batchId(),
+                build.knowledgeBaseId(),
+                build.targetIndexVersion(),
+                vectorStore.dimension());
+        if (inputs.isEmpty()) {
+            throw new IllegalStateException("知识索引没有可用分片");
+        }
+        long modelConfigId = inputs.getFirst().modelConfigId();
+        if (inputs.stream().anyMatch(input -> input.modelConfigId() != modelConfigId)) {
+            throw new IllegalStateException("知识索引包含不同 Embedding 模型");
+        }
+        requireLease(leaseOwned);
+        List<List<Double>> vectors = modelInvoker.embed(
+                modelConfigId,
+                inputs.stream().map(IndexInput::text).toList());
+        requireLease(leaseOwned);
+        List<VectorRecord> records = java.util.stream.IntStream.range(0, inputs.size())
+                .mapToObj(index -> new VectorRecord(
+                        NAMESPACE,
+                        build.knowledgeBaseId(),
+                        inputs.get(index).recordId(),
+                        build.targetIndexVersion(),
+                        modelConfigId,
+                        vectors.get(index)))
+                .toList();
+        repository.executeImportVectorWrite(
+                job,
+                records.stream().map(VectorRecord::recordId).toList(),
+                () -> vectorStore.upsert(records));
+        requireLease(leaseOwned);
+    }
+
+    /**
      * 原子激活已经完整写入的索引版本。
      *
      * @param knowledgeBaseId 知识库主键
@@ -155,6 +214,21 @@ public class KnowledgeIndexService {
         } catch (RuntimeException exception) {
             throw exception;
         }
+    }
+
+    /**
+     * 原子激活整批确认导入的新索引版本。
+     *
+     * @param build 整批构建上下文
+     * @param job 当前导入任务租约
+     */
+    public void activateImportBatch(
+            ConfirmedBuild build,
+            ImportJob job) {
+        repository.activateImportVersion(
+                build.knowledgeBaseId(),
+                build.targetIndexVersion(),
+                job);
     }
 
     /**

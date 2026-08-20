@@ -19,6 +19,7 @@ defineProps<{
 
 const emit = defineEmits<{
   close: []
+  openDetail: []
   selectCitation: [citation: ChatCitation]
 }>()
 
@@ -60,6 +61,15 @@ function duration(durationMs?: number): string {
         <X :size="17" />
       </button>
     </header>
+    <button
+      type="button"
+      data-testid="open-run-detail"
+      class="run-transparency__detail-button"
+      :disabled="!run.runId"
+      @click="emit('openDetail')"
+    >
+      查看完整运行详情
+    </button>
 
     <div class="run-transparency__summary">
       <span>
@@ -101,6 +111,7 @@ function duration(durationMs?: number): string {
       <CitationList
         :citations="run.citations"
         id-prefix="run-panel"
+        show-preview
         @select="emit('selectCitation', $event)"
       />
     </section>
@@ -170,6 +181,21 @@ function duration(durationMs?: number): string {
   background: #f7f9fc;
   border-bottom: 1px solid var(--color-line-soft);
   font-size: 10px;
+}
+
+.run-transparency__detail-button {
+  width: calc(100% - 32px);
+  min-height: 30px;
+  margin: 12px 16px 0;
+  color: #405a83;
+  background: #f5f8ff;
+  border: 1px solid #d9e3f5;
+  border-radius: 5px;
+  font-size: 10px;
+}
+
+.run-transparency__detail-button:disabled {
+  opacity: 0.55;
 }
 
 .run-transparency__summary span {

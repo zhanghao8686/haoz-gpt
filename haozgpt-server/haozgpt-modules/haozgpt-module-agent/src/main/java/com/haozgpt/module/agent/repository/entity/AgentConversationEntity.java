@@ -19,6 +19,8 @@ public class AgentConversationEntity {
 
     private Long workflowVersion;
 
+    private String conversationScope;
+
     private String sessionId;
 
     private Long ownerUserId;
@@ -101,6 +103,24 @@ public class AgentConversationEntity {
      */
     public void setWorkflowVersion(Long workflowVersion) {
         this.workflowVersion = workflowVersion;
+    }
+
+    /**
+     * 返回会话场景。
+     *
+     * @return DEBUG、PORTAL、PUBLIC 或 OPEN_API
+     */
+    public String getConversationScope() {
+        return conversationScope;
+    }
+
+    /**
+     * 设置会话场景。
+     *
+     * @param conversationScope 会话场景
+     */
+    public void setConversationScope(String conversationScope) {
+        this.conversationScope = conversationScope;
     }
 
     /**

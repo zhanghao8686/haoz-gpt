@@ -293,7 +293,12 @@ public class KnowledgeRetrievalService implements KnowledgeRetrievalApi {
                 score.keywordScore(),
                 score.rrfScore(),
                 score.rerankScore(),
-                score.finalScoreType());
+                score.finalScoreType(),
+                detail.pageNumber(),
+                detail.position() + 1,
+                "CONTENT",
+                null,
+                null);
     }
 
     private record ScoredCandidate(

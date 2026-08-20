@@ -18,6 +18,8 @@ import {
 } from '../../composables/useAgentRun'
 import ChatComposer from '../../components/chat/ChatComposer.vue'
 import ChatMessageList from '../../components/chat/ChatMessageList.vue'
+import CitationSourceDrawer from '../../components/chat/CitationSourceDrawer.vue'
+import RunDetailDrawer from '../../components/chat/RunDetailDrawer.vue'
 import RunTransparencyPanel from '../../components/chat/RunTransparencyPanel.vue'
 import { portalContextKey } from './portalContext'
 
@@ -38,6 +40,8 @@ interface PortalConversation {
   agentId: number
   agentName: string
   publicationVersion: number
+  openingMessage?: string
+  suggestedQuestions: string[]
   messages: PortalMessage[]
 }
 
@@ -50,6 +54,8 @@ const draftMessage = ref('')
 const isLoading = ref(true)
 const pageError = ref('')
 const runPanelOpen = ref(false)
+const runDetailOpen = ref(false)
+const sourceCitation = ref<ChatCitation>()
 const runner = useAgentRun()
 let messageSequence = 0
 let loadSequence = 0
@@ -95,6 +101,8 @@ async function loadConversation(): Promise<void> {
       }
     })
     messages.value = restoredMessages
+    sourceCitation.value = undefined
+    runDetailOpen.value = false
     runner.restore([...restoredMessages].reverse().find(message =>
       message.role === 'assistant'
       && (message.runId !== undefined || message.citations.length > 0)))
@@ -117,6 +125,8 @@ async function changeConversation(): Promise<void> {
   conversation.value = undefined
   messages.value = []
   runPanelOpen.value = false
+  runDetailOpen.value = false
+  sourceCitation.value = undefined
   runner.restore()
   await loadConversation()
 }
@@ -143,6 +153,8 @@ async function sendMessage(content: string): Promise<void> {
   messages.value.push(userMessage, assistantMessage)
   const reactiveAssistantMessage = messages.value[messages.value.length - 1]
   pageError.value = ''
+  sourceCitation.value = undefined
+  runDetailOpen.value = false
 
   await runner.start({
     endpoint: `/api/admin/v1/portal/conversations/${conversation.value.id}/runs`,
@@ -170,6 +182,15 @@ async function retryMessage(messageId: string): Promise<void> {
 }
 
 /**
+ * 使用门户预设问题开始对话。
+ *
+ * @param question 预设问题
+ */
+async function sendSuggestedQuestion(question: string): Promise<void> {
+  await sendMessage(question)
+}
+
+/**
  * 从回答引用跳转到右侧引用详情。
  *
  * @param citation 引用
@@ -180,6 +201,7 @@ async function selectRunCitation(citation: ChatCitation, messageId: string): Pro
   if (message) {
     runner.restore(message)
   }
+  sourceCitation.value = citation
   runPanelOpen.value = true
   await nextTick()
   const target = document.getElementById(citationElementId('run-panel', citation))
@@ -200,6 +222,7 @@ async function selectMessageCitation(citation: ChatCitation): Promise<void> {
   if (!message) {
     return
   }
+  sourceCitation.value = citation
   runPanelOpen.value = false
   await nextTick()
   const target = document.getElementById(
@@ -257,10 +280,25 @@ onBeforeUnmount(() => {
           <ChatMessageList
             :messages="messages"
             :empty-title="conversation.agentName"
-            empty-description="发送问题，查看回答、运行节点和知识库引用。"
+            :empty-description="conversation.openingMessage
+              || '发送问题，查看回答、运行节点和知识库引用。'"
             @retry="retryMessage"
             @select-citation="selectRunCitation"
           />
+          <div
+            v-if="!messages.length && conversation.suggestedQuestions.length"
+            class="portal-chat__suggestions"
+          >
+            <button
+              v-for="(question, index) in conversation.suggestedQuestions"
+              :key="question"
+              type="button"
+              :data-testid="`suggested-question-${index}`"
+              @click="sendSuggestedQuestion(question)"
+            >
+              {{ question }}
+            </button>
+          </div>
           <ChatComposer
             v-model="draftMessage"
             :running="runner.isRunning.value"
@@ -273,7 +311,22 @@ onBeforeUnmount(() => {
           :run="runner.run"
           :open="runPanelOpen"
           @close="runPanelOpen = false"
+          @open-detail="runDetailOpen = true"
           @select-citation="selectMessageCitation"
+        />
+        <CitationSourceDrawer
+          :citation="sourceCitation"
+          :open="Boolean(sourceCitation)"
+          @close="sourceCitation = undefined"
+        />
+        <RunDetailDrawer
+          :run="runner.run"
+          :run-id="runner.run.runId"
+          :endpoint="runner.run.runId
+            ? `/api/admin/v1/agent-runs/${runner.run.runId}`
+            : undefined"
+          :open="runDetailOpen"
+          @close="runDetailOpen = false"
         />
       </div>
 

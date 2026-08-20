@@ -25,18 +25,24 @@ class DocumentTextExtractorTest {
     @Test
     void extractsMarkdownAndPlainText() {
         String markdown = "# 标题\n\n正文\n\n```java\nreturn true;\n```";
-        assertThat(extractor.extract(
+        ParsedDocument markdownDocument = extractor.extract(
                         "guide.md",
                         "text/markdown",
-                        new ByteArrayInputStream(markdown.getBytes(StandardCharsets.UTF_8))))
-                .isEqualTo(markdown);
+                        new ByteArrayInputStream(markdown.getBytes(StandardCharsets.UTF_8)));
+        assertThat(markdownDocument.blocks())
+                .extracting(ParsedBlock::content)
+                .containsExactly("正文", "```java\nreturn true;\n```");
+        assertThat(markdownDocument.blocks().getFirst().headingPath())
+                .isEqualTo("标题");
 
         String text = "第一段\n\n第二段";
-        assertThat(extractor.extract(
+        ParsedDocument textDocument = extractor.extract(
                         "notes.txt",
                         "text/plain",
-                        new ByteArrayInputStream(text.getBytes(StandardCharsets.UTF_8))))
-                .isEqualTo(text);
+                        new ByteArrayInputStream(text.getBytes(StandardCharsets.UTF_8)));
+        assertThat(textDocument.blocks())
+                .extracting(ParsedBlock::content)
+                .containsExactly("第一段", "第二段");
     }
 
     /**
@@ -46,13 +52,22 @@ class DocumentTextExtractorTest {
     void extractsPdfText() throws Exception {
         byte[] pdf;
         try (PDDocument document = new PDDocument()) {
-            PDPage page = new PDPage();
-            document.addPage(page);
-            try (PDPageContentStream content = new PDPageContentStream(document, page)) {
+            PDPage firstPage = new PDPage();
+            document.addPage(firstPage);
+            try (PDPageContentStream content = new PDPageContentStream(document, firstPage)) {
                 content.beginText();
                 content.setFont(new PDType1Font(FontName.HELVETICA), 12);
                 content.newLineAtOffset(40, 700);
-                content.showText("HaozGPT PDF");
+                content.showText("HaozGPT PDF page one");
+                content.endText();
+            }
+            PDPage secondPage = new PDPage();
+            document.addPage(secondPage);
+            try (PDPageContentStream content = new PDPageContentStream(document, secondPage)) {
+                content.beginText();
+                content.setFont(new PDType1Font(FontName.HELVETICA), 12);
+                content.newLineAtOffset(40, 700);
+                content.showText("HaozGPT PDF page two");
                 content.endText();
             }
             ByteArrayOutputStream output = new ByteArrayOutputStream();
@@ -60,13 +75,18 @@ class DocumentTextExtractorTest {
             pdf = output.toByteArray();
         }
 
-        assertThat(extractor.extract(
-                        "manual.pdf",
-                        "application/pdf",
-                        new ByteArrayInputStream(pdf)))
-                .contains("HaozGPT PDF");
+        ParsedDocument document = extractor.extract(
+                "manual.pdf",
+                "application/pdf",
+                new ByteArrayInputStream(pdf));
+        assertThat(document.blocks())
+                .extracting(ParsedBlock::pageNumber)
+                .containsExactly(1, 2);
+        assertThat(document.blocks())
+                .extracting(ParsedBlock::content)
+                .allSatisfy(content -> assertThat(content).startsWith("HaozGPT PDF page"));
         try (PDDocument ignored = Loader.loadPDF(pdf)) {
-            assertThat(ignored.getNumberOfPages()).isEqualTo(1);
+            assertThat(ignored.getNumberOfPages()).isEqualTo(2);
         }
     }
 
@@ -86,11 +106,13 @@ class DocumentTextExtractorTest {
             docx = output.toByteArray();
         }
 
-        assertThat(extractor.extract(
+        ParsedDocument document = extractor.extract(
                         "brief.docx",
                         "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                        new ByteArrayInputStream(docx)))
-                .contains("HaozGPT DOCX", "字段", "说明");
+                        new ByteArrayInputStream(docx));
+        assertThat(document.blocks())
+                .extracting(ParsedBlock::content)
+                .contains("HaozGPT DOCX", "| 字段 | 说明 |");
     }
 
     /**

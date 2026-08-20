@@ -10,6 +10,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.haozgpt.module.agent.service.AgentDraftService;
 import com.haozgpt.module.agent.service.AgentDraftService.AgentDraftView;
 import com.haozgpt.module.agent.service.AgentDraftService.WorkflowDraftView;
+import com.haozgpt.module.agent.service.ConversationAgentDraftService;
 import com.haozgpt.web.error.HaozGptProblemDetailsHandler;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -28,6 +29,9 @@ class AgentControllerTest {
     @Mock
     private AgentDraftService service;
 
+    @Mock
+    private ConversationAgentDraftService conversationService;
+
     private MockMvc mockMvc;
 
     /**
@@ -36,7 +40,7 @@ class AgentControllerTest {
     @BeforeEach
     void setUp() {
         MockitoAnnotations.openMocks(this);
-        mockMvc = MockMvcBuilders.standaloneSetup(new AgentController(service))
+        mockMvc = MockMvcBuilders.standaloneSetup(new AgentController(service, conversationService))
                 .setControllerAdvice(new HaozGptProblemDetailsHandler())
                 .build();
     }
@@ -67,7 +71,8 @@ class AgentControllerTest {
                                   "description":"回答产品问题",
                                   "modelConfigId":7,
                                   "systemPrompt":"只根据可靠信息回答",
-                                  "knowledgeBaseIds":[]
+                                  "knowledgeBaseIds":[],
+                                  "agentType":"WORKFLOW"
                                 }
                                 """))
                 .andExpect(status().isCreated())
@@ -75,6 +80,25 @@ class AgentControllerTest {
                 .andExpect(jsonPath("$.draftVersion").value(0));
 
         verify(service).create(any());
+    }
+
+    /**
+     * 验证创建接口要求显式选择 Agent 类型。
+     */
+    @Test
+    void rejectsCreationWithoutAgentType() throws Exception {
+        mockMvc.perform(post("/api/admin/v1/agents")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(
+                                """
+                                {
+                                  "name":"客服助手",
+                                  "modelConfigId":7,
+                                  "systemPrompt":"只根据可靠信息回答",
+                                  "knowledgeBaseIds":[]
+                                }
+                                """))
+                .andExpect(status().isBadRequest());
     }
 
     /**

@@ -17,6 +17,11 @@ import { useSessionStore } from '../stores/session'
 import PublicChatView from '../views/agent/PublicChatView.vue'
 import LoginView from '../views/auth/LoginView.vue'
 import KnowledgeDatasetsView from '../views/knowledge/KnowledgeDatasetsView.vue'
+import KnowledgeImportConfirmView from '../views/knowledge/import/KnowledgeImportConfirmView.vue'
+import KnowledgeImportFilesView from '../views/knowledge/import/KnowledgeImportFilesView.vue'
+import KnowledgeImportParametersView from '../views/knowledge/import/KnowledgeImportParametersView.vue'
+import KnowledgeImportPreviewView from '../views/knowledge/import/KnowledgeImportPreviewView.vue'
+import KnowledgeImportWizardLayout from '../views/knowledge/import/KnowledgeImportWizardLayout.vue'
 import KnowledgeListView from '../views/knowledge/KnowledgeListView.vue'
 import KnowledgeSearchView from '../views/knowledge/KnowledgeSearchView.vue'
 import KnowledgeSettingsView from '../views/knowledge/KnowledgeSettingsView.vue'
@@ -27,6 +32,7 @@ import PortalChatView from '../views/portal/PortalChatView.vue'
 import PortalHomeView from '../views/portal/PortalHomeView.vue'
 import ModelConfigView from '../views/system/ModelConfigView.vue'
 import AgentCreateView from '../views/workbench/AgentCreateView.vue'
+import ConversationAgentEditorView from '../views/workbench/ConversationAgentEditorView.vue'
 import AgentDebugView from '../views/workbench/AgentDebugView.vue'
 import AgentPublishView from '../views/workbench/AgentPublishView.vue'
 import AgentSettingsView from '../views/workbench/AgentSettingsView.vue'
@@ -149,13 +155,16 @@ const routeRecords: RouteRecordRaw[] = [
       },
       {
         path: 'workbench/agents/:agentId',
+        name: 'agent',
         component: AgentLayout,
         beforeEnter: route => requirePositiveRouteParameter(route, 'agentId'),
         meta: { area: 'workbench', title: 'Agent' },
         children: [
           {
-            path: '',
-            redirect: route => `/workbench/agents/${String(route.params.agentId)}/settings`,
+            path: 'conversation',
+            name: 'agent-conversation',
+            component: ConversationAgentEditorView,
+            meta: { area: 'workbench', title: '对话 Agent' },
           },
           {
             path: 'settings',
@@ -188,6 +197,48 @@ const routeRecords: RouteRecordRaw[] = [
         name: 'knowledge',
         component: KnowledgeListView,
         meta: { area: 'knowledge', title: '知识库' },
+      },
+      {
+        path: 'knowledge/:knowledgeId/datasets/import',
+        component: KnowledgeImportWizardLayout,
+        beforeEnter: route => requirePositiveRouteParameter(route, 'knowledgeId'),
+        meta: { area: 'knowledge', title: '导入知识数据' },
+        children: [
+          {
+            path: '',
+            name: 'knowledge-import-start',
+            component: KnowledgeImportFilesView,
+            meta: { area: 'knowledge', title: '上传知识文件' },
+          },
+          {
+            path: ':batchId/files',
+            name: 'knowledge-import-files',
+            component: KnowledgeImportFilesView,
+            beforeEnter: route => requirePositiveRouteParameter(route, 'batchId'),
+            meta: { area: 'knowledge', title: '上传知识文件' },
+          },
+          {
+            path: ':batchId/parameters',
+            name: 'knowledge-import-parameters',
+            component: KnowledgeImportParametersView,
+            beforeEnter: route => requirePositiveRouteParameter(route, 'batchId'),
+            meta: { area: 'knowledge', title: '设置知识处理参数' },
+          },
+          {
+            path: ':batchId/preview',
+            name: 'knowledge-import-preview',
+            component: KnowledgeImportPreviewView,
+            beforeEnter: route => requirePositiveRouteParameter(route, 'batchId'),
+            meta: { area: 'knowledge', title: '预览知识数据' },
+          },
+          {
+            path: ':batchId/confirm',
+            name: 'knowledge-import-confirm',
+            component: KnowledgeImportConfirmView,
+            beforeEnter: route => requirePositiveRouteParameter(route, 'batchId'),
+            meta: { area: 'knowledge', title: '确认知识导入' },
+          },
+        ],
       },
       {
         path: 'knowledge/:knowledgeId',

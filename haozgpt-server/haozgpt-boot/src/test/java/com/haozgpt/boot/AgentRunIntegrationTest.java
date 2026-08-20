@@ -172,7 +172,8 @@ class AgentRunIntegrationTest {
                           "description":"验证工作流事件",
                           "modelConfigId":%d,
                           "systemPrompt":"准确回答，不暴露密钥",
-                          "knowledgeBaseIds":[]
+                          "knowledgeBaseIds":[],
+                          "agentType":"WORKFLOW"
                         }
                         """
                                 .formatted(modelId))
@@ -245,6 +246,121 @@ class AgentRunIntegrationTest {
     }
 
     /**
+     * 验证对话 Agent 无需保存工作流即可调试、发布并返回对话体验配置。
+     */
+    @Test
+    void runsAndPublishesConversationAgentWithoutWorkflowDraft() throws Exception {
+        assertThat(sendJson(
+                        "POST",
+                        "/api/admin/v1/auth/login",
+                        """
+                        {"username":"admin","password":"Strong-password-2026"}
+                        """)
+                        .statusCode())
+                .isEqualTo(200);
+
+        long providerId = jsonLong(sendJson(
+                        "POST",
+                        "/api/admin/v1/model-providers",
+                        """
+                        {
+                          "name":"对话 Agent 测试供应商",
+                          "providerType":"OPENAI_COMPATIBLE",
+                          "baseUrl":"%s",
+                          "apiKey":"sk-conversation-provider-secret",
+                          "extensionConfig":{},
+                          "status":"ENABLED"
+                        }
+                        """
+                                .formatted(modelBaseUrl()))
+                .body(), "id");
+        long modelId = jsonLong(sendJson(
+                        "POST",
+                        "/api/admin/v1/model-providers/" + providerId + "/models",
+                        """
+                        {
+                          "name":"对话 Agent 测试模型",
+                          "capability":"CHAT",
+                          "modelName":"conversation-chat-test",
+                          "status":"ENABLED"
+                        }
+                        """)
+                .body(), "id");
+        long agentId = jsonLong(sendJson(
+                        "POST",
+                        "/api/admin/v1/agents",
+                        """
+                        {
+                          "name":"对话集成 Agent",
+                          "description":"验证无工作流对话闭环",
+                          "modelConfigId":%d,
+                          "systemPrompt":"只回答可靠信息",
+                          "knowledgeBaseIds":[],
+                          "agentType":"CONVERSATION"
+                        }
+                        """
+                                .formatted(modelId))
+                .body(), "id");
+        HttpResponse<String> saved = sendJson(
+                "PUT",
+                "/api/admin/v1/agents/" + agentId + "/conversation-draft",
+                """
+                {
+                  "name":"对话集成 Agent",
+                  "description":"验证无工作流对话闭环",
+                  "modelConfigId":%d,
+                  "systemPrompt":"只回答可靠信息",
+                  "knowledgeBaseIds":[],
+                  "openingMessage":"你好，我能帮你查询资料。",
+                  "suggestedQuestions":["如何使用？"],
+                  "retrievalMode":"HYBRID",
+                  "citationTokenBudget":1800,
+                  "queryOptimization":false
+                }
+                """
+                        .formatted(modelId));
+        assertThat(saved.statusCode()).isEqualTo(200);
+        assertThat(objectMapper.readTree(saved.body()).path("draftVersion").asLong())
+                .isEqualTo(2L);
+        assertThat(JdbcClient.create(dataSource)
+                        .sql(
+                                """
+                                SELECT COUNT(*)
+                                FROM agent_workflow_draft
+                                WHERE agent_id = :agentId
+                                """)
+                        .param("agentId", agentId)
+                        .query(Long.class)
+                        .single())
+                .isZero();
+
+        HttpResponse<String> run = sendDebugRun(
+                "/api/admin/v1/agents/" + agentId + "/debug-runs",
+                """
+                {"message":"介绍一下使用方式"}
+                """);
+        assertThat(run.statusCode()).isEqualTo(200);
+        assertThat(run.body())
+                .contains("\"agentType\":\"CONVERSATION\"")
+                .contains("\"definitionVersion\":2")
+                .contains("\"workflowVersion\":2")
+                .contains("event:run_completed");
+
+        HttpResponse<String> publication = sendJson(
+                "POST",
+                "/api/admin/v1/agents/" + agentId + "/publications",
+                null);
+        assertThat(publication.statusCode()).isEqualTo(201);
+        JsonNode publicationJson = objectMapper.readTree(publication.body());
+        assertThat(publicationJson.path("agentType").asString()).isEqualTo("CONVERSATION");
+        assertThat(publicationJson.path("openingMessage").asString())
+                .isEqualTo("你好，我能帮你查询资料。");
+        assertThat(publicationJson.path("suggestedQuestions").get(0).asString())
+                .isEqualTo("如何使用？");
+        assertThat(publicationJson.path("draftVersion").asLong()).isEqualTo(2L);
+    }
+
+    /**
      * 验证发布快照、匿名聊天、开放 API、发布失败回滚和 Token 撤销完整闭环。
      */
     @Test
@@ -294,7 +410,8 @@ class AgentRunIntegrationTest {
                           "description":"验证不可变发布",
                           "modelConfigId":%d,
                           "systemPrompt":"发布时提示词",
-                          "knowledgeBaseIds":[]
+                          "knowledgeBaseIds":[],
+                          "agentType":"WORKFLOW"
                         }
                         """
                                 .formatted(modelId))
@@ -463,7 +580,8 @@ class AgentRunIntegrationTest {
                           "description":"验证固定版本会话",
                           "modelConfigId":%d,
                           "systemPrompt":"门户版本一提示词",
-                          "knowledgeBaseIds":[]
+                          "knowledgeBaseIds":[],
+                          "agentType":"WORKFLOW"
                         }
                         """
                                 .formatted(modelId))

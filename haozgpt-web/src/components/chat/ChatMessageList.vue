@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import { Bot, CircleStop, LoaderCircle, RefreshCw } from '@lucide/vue'
+import { Bot, Check, CircleStop, Copy, LoaderCircle, RefreshCw } from '@lucide/vue'
 import {
   renderSafeMarkdown,
   type ChatCitation,
@@ -20,6 +20,7 @@ const emit = defineEmits<{
 }>()
 
 const messageList = ref<HTMLElement>()
+const copiedMessageId = ref<string>()
 const messageFingerprint = computed(() => props.messages
   .map(message => `${message.id}:${message.content.length}:${message.status}`)
   .join('|'))
@@ -32,6 +33,23 @@ const messageFingerprint = computed(() => props.messages
  */
 function messageHtml(message: ChatMessage): string {
   return renderSafeMarkdown(message.content)
+}
+
+/**
+ * 复制回答的原始文本，避免复制渲染后的 HTML。
+ *
+ * @param message 待读取的回答消息
+ */
+async function copyMessage(message: ChatMessage): Promise<void> {
+  if (!message.content || !navigator.clipboard?.writeText) {
+    return
+  }
+  try {
+    await navigator.clipboard.writeText(message.content)
+    copiedMessageId.value = message.id
+  } catch {
+    copiedMessageId.value = undefined
+  }
 }
 
 /**
@@ -72,6 +90,21 @@ watch(messageFingerprint, scrollToLatest)
           v-html="messageHtml(message)"
         />
         <p v-else-if="message.content" class="chat-plain-text">{{ message.content }}</p>
+        <div
+          v-if="message.role === 'assistant' && message.content && message.status !== 'failed'"
+          class="chat-message__actions"
+        >
+          <button
+            type="button"
+            :data-testid="`copy-message-${message.id}`"
+            :title="copiedMessageId === message.id ? '已复制' : '复制回答'"
+            :aria-label="copiedMessageId === message.id ? '已复制' : '复制回答'"
+            @click="copyMessage(message)"
+          >
+            <Check v-if="copiedMessageId === message.id" :size="13" />
+            <Copy v-else :size="13" />
+          </button>
+        </div>
         <span v-else-if="message.status === 'running'" class="chat-running">
           <LoaderCircle class="spin" :size="14" />
           正在生成回答

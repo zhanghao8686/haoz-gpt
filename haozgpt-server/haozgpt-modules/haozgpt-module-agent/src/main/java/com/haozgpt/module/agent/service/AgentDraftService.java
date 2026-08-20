@@ -3,6 +3,7 @@ package com.haozgpt.module.agent.service;
 import com.haozgpt.module.agent.repository.AgentRepository;
 import com.haozgpt.module.agent.repository.AgentRepository.AgentRecord;
 import com.haozgpt.module.agent.repository.AgentRepository.WorkflowRecord;
+import com.haozgpt.module.agent.repository.ConversationAgentRepository;
 import com.haozgpt.module.agent.repository.ToolSkillRepository;
 import com.haozgpt.module.agent.workflow.WorkflowValidator;
 import com.haozgpt.module.knowledge.api.KnowledgeBaseAvailabilityApi;
@@ -32,6 +33,8 @@ public class AgentDraftService {
     private final ModelRuntimeConfigurationService modelConfigurationService;
     private final WorkflowValidator workflowValidator;
     private final ObjectMapper objectMapper;
+    private final ConversationAgentRepository conversationAgentRepository;
+    private final ConversationAgentDraftService conversationAgentDraftService;
 
     /**
      * 创建 Agent 草稿服务。
@@ -43,6 +46,8 @@ public class AgentDraftService {
      * @param modelConfigurationService 模型运行配置服务
      * @param workflowValidator 工作流校验器
      * @param objectMapper JSON 编解码器
+     * @param conversationAgentRepository 对话 Agent 草稿仓储
+     * @param conversationAgentDraftService 对话 Agent 草稿服务
      */
     public AgentDraftService(
             AgentRepository repository,
@@ -51,7 +56,9 @@ public class AgentDraftService {
             KnowledgeBaseAvailabilityApi knowledgeBaseAvailabilityApi,
             ModelRuntimeConfigurationService modelConfigurationService,
             WorkflowValidator workflowValidator,
-            ObjectMapper objectMapper) {
+            ObjectMapper objectMapper,
+            ConversationAgentRepository conversationAgentRepository,
+            ConversationAgentDraftService conversationAgentDraftService) {
         this.repository = repository;
         this.toolSkillRepository = toolSkillRepository;
         this.toolSkillService = toolSkillService;
@@ -59,6 +66,8 @@ public class AgentDraftService {
         this.modelConfigurationService = modelConfigurationService;
         this.workflowValidator = workflowValidator;
         this.objectMapper = objectMapper;
+        this.conversationAgentRepository = conversationAgentRepository;
+        this.conversationAgentDraftService = conversationAgentDraftService;
     }
 
     /**
@@ -67,7 +76,20 @@ public class AgentDraftService {
      * @return Agent 草稿列表
      */
     public List<AgentDraftView> list() {
-        return repository.findAllAgents().stream().map(this::toView).toList();
+        return list(null);
+    }
+
+    /**
+     * 按 Agent 类型查询草稿列表。
+     *
+     * @param agentType Agent 类型，可为空
+     * @return Agent 草稿列表
+     */
+    public List<AgentDraftView> list(AgentType agentType) {
+        return repository.findAllAgents(agentType == null ? null : agentType.name())
+                .stream()
+                .map(this::toView)
+                .toList();
     }
 
     /**
@@ -94,6 +116,7 @@ public class AgentDraftService {
                 validated.name(),
                 validated.description(),
                 "DRAFT",
+                validated.agentType().name(),
                 validated.modelConfigId(),
                 validated.systemPrompt(),
                 0L,
@@ -101,6 +124,9 @@ public class AgentDraftService {
         try {
             long agentId = repository.createAgent(record);
             repository.replaceKnowledgeBaseIds(agentId, validated.knowledgeBaseIds());
+            if (validated.agentType() == AgentType.CONVERSATION) {
+                conversationAgentRepository.createDefaultDraft(agentId);
+            }
             return toView(requireAgent(agentId));
         } catch (DataIntegrityViolationException exception) {
             throw conflict("Agent 名称或引用已存在");
@@ -117,12 +143,17 @@ public class AgentDraftService {
     @Transactional
     public AgentDraftView update(long agentId, AgentDraftCommand command) {
         AgentRecord existing = requireAgent(agentId);
+        if (command != null && command.agentType() != null
+                && !command.agentType().name().equals(existing.agentType())) {
+            throw typeMismatch();
+        }
         ValidatedCommand validated = validateCommand(command);
         AgentRecord updated = new AgentRecord(
                 existing.id(),
                 validated.name(),
                 validated.description(),
                 existing.status(),
+                existing.agentType(),
                 validated.modelConfigId(),
                 validated.systemPrompt(),
                 existing.draftVersion(),
@@ -178,6 +209,7 @@ public class AgentDraftService {
     @Transactional
     public WorkflowDraftView saveWorkflow(long agentId, JsonNode workflow) {
         AgentRecord agent = requireAgent(agentId);
+        requireWorkflowAgent(agent);
         workflowValidator.validate(workflow);
         validateWorkflowReferences(agent, workflow);
         long version = repository.reserveNextWorkflowVersion(agentId);
@@ -197,7 +229,7 @@ public class AgentDraftService {
      * @return 最新工作流草稿
      */
     public WorkflowDraftView getLatestWorkflow(long agentId) {
-        requireAgent(agentId);
+        requireWorkflowAgent(requireAgent(agentId));
         return repository.findLatestWorkflow(agentId)
                 .map(this::toWorkflowView)
                 .orElseThrow(() -> new HaozGptProblemException(
@@ -215,13 +247,37 @@ public class AgentDraftService {
      */
     public AgentExecutionSnapshot prepareDraftRun(long agentId) {
         AgentRecord agent = requireAgent(agentId);
-        WorkflowDraftView workflow = getLatestWorkflow(agentId);
+        if (AgentType.CONVERSATION.name().equals(agent.agentType())) {
+            return conversationAgentDraftService.prepareDraftRun(agentId);
+        }
+        return prepareWorkflowDraftRun(agent);
+    }
+
+    /**
+     * 读取并完整校验当前工作流草稿。
+     *
+     * @param agentId Agent 主键
+     * @return 可执行工作流快照
+     */
+    public AgentExecutionSnapshot prepareWorkflowDraftRun(long agentId) {
+        return prepareWorkflowDraftRun(requireAgent(agentId));
+    }
+
+    /**
+     * 使用已读取的 Agent 准备工作流执行快照。
+     *
+     * @param agent Agent 记录
+     * @return 可执行工作流快照
+     */
+    private AgentExecutionSnapshot prepareWorkflowDraftRun(AgentRecord agent) {
+        requireWorkflowAgent(agent);
+        WorkflowDraftView workflow = getLatestWorkflow(agent.id());
         workflowValidator.validate(workflow.workflow());
         validateWorkflowReferences(agent, workflow.workflow());
         ToolSkillService.SkillRuntimeCapabilities skillCapabilities =
-                toolSkillService.resolveBoundSkillCapabilities(agentId);
+                toolSkillService.resolveBoundSkillCapabilities(agent.id());
         Set<Long> toolIds = new LinkedHashSet<>(
-                toolSkillRepository.findAgentToolIds(agentId));
+                toolSkillRepository.findAgentToolIds(agent.id()));
         toolIds.addAll(skillCapabilities.toolIds());
         return new AgentExecutionSnapshot(
                 agent.id(),
@@ -234,7 +290,10 @@ public class AgentDraftService {
                 workflow.workflow(),
                 skillCapabilities.prompt(),
                 skillCapabilities.knowledgeBaseIds(),
-                toolIds);
+                toolIds,
+                AgentType.WORKFLOW.name(),
+                workflow.version(),
+                AgentExecutionSnapshot.ConversationExperience.empty());
     }
 
     /**
@@ -259,12 +318,16 @@ public class AgentDraftService {
         requireChatModel(command.modelConfigId(), "Agent");
         Set<Long> knowledgeBaseIds = normalizedKnowledgeBaseIds(command.knowledgeBaseIds());
         requireActiveKnowledgeBases(knowledgeBaseIds);
+        AgentType agentType = command.agentType() == null
+                ? AgentType.WORKFLOW
+                : command.agentType();
         return new ValidatedCommand(
                 command.name().trim(),
                 blankToNull(command.description()),
                 command.modelConfigId(),
                 command.systemPrompt().trim(),
-                knowledgeBaseIds);
+                knowledgeBaseIds,
+                agentType);
     }
 
     /**
@@ -416,14 +479,21 @@ public class AgentDraftService {
         WorkflowDraftView workflow = repository.findLatestWorkflow(agent.id())
                 .map(this::toWorkflowView)
                 .orElse(null);
+        long draftVersion = agent.draftVersion();
+        if (AgentType.CONVERSATION.name().equals(agent.agentType())) {
+            draftVersion = conversationAgentRepository.findDraft(agent.id())
+                    .map(ConversationAgentRepository.ConversationDraftRecord::version)
+                    .orElse(0L);
+        }
         return new AgentDraftView(
                 agent.id(),
+                agent.agentType(),
                 agent.name(),
                 agent.description(),
                 agent.status(),
                 agent.modelConfigId(),
                 agent.systemPrompt(),
-                agent.draftVersion(),
+                draftVersion,
                 new ArrayList<>(repository.findKnowledgeBaseIds(agent.id())),
                 agent.updatedAt(),
                 workflow);
@@ -552,12 +622,37 @@ public class AgentDraftService {
                 detail);
     }
 
+    /**
+     * 校验工作流接口只能处理工作流 Agent。
+     *
+     * @param agent Agent 记录
+     */
+    private void requireWorkflowAgent(AgentRecord agent) {
+        if (!AgentType.WORKFLOW.name().equals(agent.agentType())) {
+            throw typeMismatch();
+        }
+    }
+
+    /**
+     * 创建 Agent 类型不匹配错误。
+     *
+     * @return 类型冲突
+     */
+    private HaozGptProblemException typeMismatch() {
+        return new HaozGptProblemException(
+                HttpStatus.CONFLICT,
+                "agent-type-mismatch",
+                "Agent 类型不匹配",
+                "当前 Agent 是对话 Agent，请进入对话编辑器");
+    }
+
     private record ValidatedCommand(
             String name,
             String description,
             long modelConfigId,
             String systemPrompt,
-            Set<Long> knowledgeBaseIds) {
+            Set<Long> knowledgeBaseIds,
+            AgentType agentType) {
     }
 
     public record AgentDraftCommand(
@@ -565,11 +660,37 @@ public class AgentDraftService {
             String description,
             long modelConfigId,
             String systemPrompt,
-            List<Long> knowledgeBaseIds) {
+            List<Long> knowledgeBaseIds,
+            AgentType agentType) {
+
+        /**
+         * 兼容旧内部调用，未提供类型时按工作流 Agent 处理。
+         *
+         * @param name Agent 名称
+         * @param description Agent 说明
+         * @param modelConfigId 模型主键
+         * @param systemPrompt 系统提示词
+         * @param knowledgeBaseIds 知识库主键
+         */
+        public AgentDraftCommand(
+                String name,
+                String description,
+                long modelConfigId,
+                String systemPrompt,
+                List<Long> knowledgeBaseIds) {
+            this(
+                    name,
+                    description,
+                    modelConfigId,
+                    systemPrompt,
+                    knowledgeBaseIds,
+                    AgentType.WORKFLOW);
+        }
     }
 
     public record AgentDraftView(
             long id,
+            String agentType,
             String name,
             String description,
             String status,
@@ -579,6 +700,45 @@ public class AgentDraftService {
             List<Long> knowledgeBaseIds,
             OffsetDateTime updatedAt,
             WorkflowDraftView workflow) {
+
+        /**
+         * 兼容旧测试和旧调用方，旧视图按工作流 Agent 处理。
+         *
+         * @param id Agent 主键
+         * @param name Agent 名称
+         * @param description Agent 说明
+         * @param status Agent 状态
+         * @param modelConfigId 模型主键
+         * @param systemPrompt 系统提示词
+         * @param draftVersion 草稿版本
+         * @param knowledgeBaseIds 知识库主键
+         * @param updatedAt 更新时间
+         * @param workflow 工作流草稿
+         */
+        public AgentDraftView(
+                long id,
+                String name,
+                String description,
+                String status,
+                long modelConfigId,
+                String systemPrompt,
+                long draftVersion,
+                List<Long> knowledgeBaseIds,
+                OffsetDateTime updatedAt,
+                WorkflowDraftView workflow) {
+            this(
+                    id,
+                    AgentType.WORKFLOW.name(),
+                    name,
+                    description,
+                    status,
+                    modelConfigId,
+                    systemPrompt,
+                    draftVersion,
+                    knowledgeBaseIds,
+                    updatedAt,
+                    workflow);
+        }
     }
 
     public record WorkflowDraftView(

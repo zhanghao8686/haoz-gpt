@@ -81,6 +81,9 @@ class KnowledgeDocumentServiceTest {
         assertThat(document.retryable()).isFalse();
         assertThat(document.attemptCount()).isZero();
         assertThat(document.maxAttempts()).isEqualTo(3);
+        assertThat(document)
+                .extracting("processingMode", "chunkStrategy", "qaPairCount")
+                .containsExactly("CHUNK", "LEGACY_DEFAULT", 0);
 
         verify(repository).assignObjectKey(41L, savedKey.get());
         ArgumentCaptor<String> hashCaptor = ArgumentCaptor.forClass(String.class);

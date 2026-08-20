@@ -106,15 +106,102 @@ public interface AgentConversationMapper extends BaseMapper<AgentConversationEnt
                 SELECT 1
                 FROM agent_conversation conversation
                 JOIN agent_run run
-                  ON run.agent_id = conversation.agent_id
-                 AND run.workflow_source = conversation.workflow_source
-                 AND run.workflow_version = conversation.workflow_version
-                 AND run.session_id = conversation.session_id
+                  ON run.conversation_id = conversation.id
+                  OR (
+                      run.conversation_id IS NULL
+                      AND run.agent_id = conversation.agent_id
+                      AND run.workflow_source = conversation.workflow_source
+                      AND run.workflow_version = conversation.workflow_version
+                      AND run.session_id = conversation.session_id
+                  )
                 WHERE conversation.id = #{conversationId}
                   AND run.status = 'RUNNING'
             )
             """)
     boolean hasRunningRun(@Param("conversationId") long conversationId);
+
+    /**
+     * 查询当前管理员拥有的调试会话。
+     *
+     * @param agentId Agent 主键
+     * @param conversationId 会话主键
+     * @param ownerUserId 管理员主键
+     * @return 调试会话或空值
+     */
+    @Select("""
+            SELECT conversation.id,
+                   conversation.title,
+                   conversation.agent_id AS agentId,
+                   agent.name AS agentName,
+                   conversation.workflow_version AS draftVersion,
+                   conversation.session_id AS sessionId,
+                   conversation.owner_user_id AS ownerUserId,
+                   conversation.conversation_scope AS conversationScope,
+                   conversation.created_at AS createdAt,
+                   conversation.updated_at AS updatedAt
+            FROM agent_conversation conversation
+            JOIN agent_definition agent
+              ON agent.id = conversation.agent_id
+            WHERE conversation.id = #{conversationId}
+              AND conversation.agent_id = #{agentId}
+              AND conversation.owner_user_id = #{ownerUserId}
+              AND conversation.conversation_scope = 'DEBUG'
+            """)
+    DebugConversationRow selectOwnedDebugConversation(
+            @Param("agentId") long agentId,
+            @Param("conversationId") long conversationId,
+            @Param("ownerUserId") long ownerUserId);
+
+    /**
+     * 锁定当前管理员拥有的调试会话。
+     *
+     * @param agentId Agent 主键
+     * @param conversationId 会话主键
+     * @param ownerUserId 管理员主键
+     * @return 调试会话或空值
+     */
+    @Select("""
+            SELECT conversation.id,
+                   conversation.title,
+                   conversation.agent_id AS agentId,
+                   agent.name AS agentName,
+                   conversation.workflow_version AS draftVersion,
+                   conversation.session_id AS sessionId,
+                   conversation.owner_user_id AS ownerUserId,
+                   conversation.conversation_scope AS conversationScope,
+                   conversation.created_at AS createdAt,
+                   conversation.updated_at AS updatedAt
+            FROM agent_conversation conversation
+            JOIN agent_definition agent
+              ON agent.id = conversation.agent_id
+            WHERE conversation.id = #{conversationId}
+              AND conversation.agent_id = #{agentId}
+              AND conversation.owner_user_id = #{ownerUserId}
+              AND conversation.conversation_scope = 'DEBUG'
+            FOR UPDATE OF conversation
+            """)
+    DebugConversationRow selectOwnedDebugConversationForUpdate(
+            @Param("agentId") long agentId,
+            @Param("conversationId") long conversationId,
+            @Param("ownerUserId") long ownerUserId);
+
+    /**
+     * 更新调试会话使用的最新草稿版本。
+     *
+     * @param conversationId 会话主键
+     * @param draftVersion 草稿版本
+     * @return 更新行数
+     */
+    @Update("""
+            UPDATE agent_conversation
+            SET workflow_version = #{draftVersion},
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = #{conversationId}
+              AND conversation_scope = 'DEBUG'
+            """)
+    int updateDebugDraftVersion(
+            @Param("conversationId") long conversationId,
+            @Param("draftVersion") long draftVersion);
 
     /**
      * 创建或复用公开、调试场景的匿名会话。
@@ -167,6 +254,33 @@ public interface AgentConversationMapper extends BaseMapper<AgentConversationEnt
             String agentName,
             long publicationVersion,
             String sessionId,
+            OffsetDateTime createdAt,
+            OffsetDateTime updatedAt) {
+    }
+
+    /**
+     * 调试会话查询投影。
+     *
+     * @param id 会话主键
+     * @param title 会话标题
+     * @param agentId Agent 主键
+     * @param agentName Agent 名称
+     * @param draftVersion 当前使用的草稿版本
+     * @param sessionId 会话标识
+     * @param ownerUserId 所有者主键
+     * @param conversationScope 会话场景
+     * @param createdAt 创建时间
+     * @param updatedAt 更新时间
+     */
+    record DebugConversationRow(
+            long id,
+            String title,
+            long agentId,
+            String agentName,
+            long draftVersion,
+            String sessionId,
+            long ownerUserId,
+            String conversationScope,
             OffsetDateTime createdAt,
             OffsetDateTime updatedAt) {
     }

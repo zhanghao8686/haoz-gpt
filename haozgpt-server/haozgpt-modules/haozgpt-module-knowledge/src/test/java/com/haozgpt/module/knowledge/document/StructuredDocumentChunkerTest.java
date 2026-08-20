@@ -54,7 +54,9 @@ class StructuredDocumentChunkerTest {
 
         assertThat(chunks.size()).isGreaterThan(1);
         assertThat(chunks).allSatisfy(chunk ->
-                assertThat(chunk.tokenCount()).isLessThanOrEqualTo(800));
+                assertThat(chunk.tokenCount())
+                        .isLessThanOrEqualTo(800)
+                        .isEqualTo(tokenCounter.count(chunk.content())));
         assertThat(chunks.getFirst().tokenCount()).isBetween(500, 800);
 
         String first = chunks.getFirst().content();

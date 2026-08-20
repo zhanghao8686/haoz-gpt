@@ -15,7 +15,12 @@ describe('Agent 流式运行状态', () => {
 
     mergeAgentRunEvent(message, run, {
       event: 'run_started',
-      data: { runId: 12, workflowVersion: 3 },
+      data: {
+        runId: 12,
+        agentType: 'CONVERSATION',
+        definitionVersion: 5,
+        workflowVersion: 3,
+      },
     })
     mergeAgentRunEvent(message, run, {
       event: 'node_started',
@@ -47,6 +52,8 @@ describe('Agent 流式运行状态', () => {
     expect(message.status).toBe('completed')
     expect(message.runId).toBe(12)
     expect(run.status).toBe('completed')
+    expect(run.agentType).toBe('CONVERSATION')
+    expect(run.definitionVersion).toBe(5)
     expect(run.durationMs).toBe(620)
     expect(run.steps).toEqual([
       expect.objectContaining({
@@ -67,6 +74,7 @@ describe('Agent 流式运行状态', () => {
       indexVersion: 2,
       headingPath: '请假制度',
       position: '第 3 页',
+      contentPreview: '员工请假应提前提交申请。',
     }
 
     mergeAgentRunEvent(message, run, {
@@ -94,6 +102,7 @@ describe('Agent 流式运行状态', () => {
 
     expect(message.content).toBe('已生成内容')
     expect(message.citations).toHaveLength(1)
+    expect(message.citations[0]?.contentPreview).toBe('员工请假应提前提交申请。')
     expect(message.status).toBe('failed')
     expect(message.error).toBe('模型服务暂时不可用')
     expect(message.requestId).toBe('request-42')

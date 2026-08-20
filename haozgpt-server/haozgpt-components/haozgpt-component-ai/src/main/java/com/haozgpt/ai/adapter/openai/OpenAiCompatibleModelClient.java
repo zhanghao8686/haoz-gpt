@@ -27,6 +27,7 @@ import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Optional;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -94,12 +95,17 @@ public class OpenAiCompatibleModelClient
     public ChatResult chat(ModelClientConfig config, ChatRequest request) {
         requireCapability(config, ModelCapability.CHAT);
         ObjectNode body = chatBody(config, request);
-        JsonNode response = post(config, CHAT_ENDPOINT, CHAT_TIMEOUT, body);
-        JsonNode content = response.path("choices").path(0).path("message").path("content");
-        if (!content.isString()) {
-            throw invalidResponse();
-        }
-        return new ChatResult(content.stringValue());
+        long startedNanos = System.nanoTime();
+        JsonResponse response = postJsonWithMetadata(
+                config,
+                CHAT_ENDPOINT,
+                CHAT_TIMEOUT,
+                body);
+        return chatResult(
+                response.body(),
+                response.providerRequestId(),
+                null,
+                elapsedMillis(startedNanos));
     }
 
     /**
@@ -118,6 +124,7 @@ public class OpenAiCompatibleModelClient
         requireCapability(config, ModelCapability.CHAT);
         ObjectNode body = chatBody(config, request).put("stream", true);
         HttpRequest httpRequest = buildPostRequest(config, CHAT_ENDPOINT, CHAT_TIMEOUT, body);
+        long startedNanos = System.nanoTime();
         HttpResponse<InputStream> response;
         try {
             response = httpClient.send(
@@ -136,6 +143,11 @@ public class OpenAiCompatibleModelClient
             throw new ModelClientException(ModelClientErrorCode.HTTP_ERROR);
         }
         StringBuilder content = new StringBuilder();
+        String model = null;
+        String finishReason = null;
+        Long promptTokens = null;
+        Long completionTokens = null;
+        Long firstTokenLatencyMs = null;
         try (BufferedReader reader = new BufferedReader(
                 new InputStreamReader(response.body(), StandardCharsets.UTF_8))) {
             String line;
@@ -147,8 +159,26 @@ public class OpenAiCompatibleModelClient
                 if ("[DONE]".equals(data)) {
                     break;
                 }
-                String delta = streamDelta(data);
+                JsonNode chunk = readJson(data);
+                if (chunk.path("model").isString()) {
+                    model = chunk.path("model").stringValue();
+                }
+                JsonNode choice = chunk.path("choices").path(0);
+                if (choice.path("finish_reason").isString()) {
+                    finishReason = choice.path("finish_reason").stringValue();
+                }
+                JsonNode usage = chunk.path("usage");
+                if (usage.isObject()) {
+                    promptTokens = nullableNonNegativeLong(
+                            usage.path("prompt_tokens"));
+                    completionTokens = nullableNonNegativeLong(
+                            usage.path("completion_tokens"));
+                }
+                String delta = streamDelta(chunk);
                 if (!delta.isEmpty()) {
+                    if (firstTokenLatencyMs == null) {
+                        firstTokenLatencyMs = elapsedMillis(startedNanos);
+                    }
                     content.append(delta);
                     deltaConsumer.accept(delta);
                 }
@@ -159,7 +189,20 @@ public class OpenAiCompatibleModelClient
         if (content.isEmpty()) {
             throw invalidResponse();
         }
-        return new ChatResult(content.toString());
+        Long totalLatencyMs = elapsedMillis(startedNanos);
+        String providerRequestId = firstHeader(
+                response.headers(),
+                "x-request-id",
+                "request-id");
+        return new ChatResult(
+                content.toString(),
+                model,
+                finishReason,
+                promptTokens,
+                completionTokens,
+                providerRequestId,
+                firstTokenLatencyMs,
+                totalLatencyMs);
     }
 
     /**
@@ -184,24 +227,15 @@ public class OpenAiCompatibleModelClient
      * @param data SSE 数据文本
      * @return 文本增量
      */
-    private String streamDelta(String data) {
-        try {
-            JsonNode content =
-                    objectMapper.readTree(data)
-                            .path("choices")
-                            .path(0)
-                            .path("delta")
-                            .path("content");
-            if (content.isMissingNode() || content.isNull()) {
-                return "";
-            }
-            if (!content.isString()) {
-                throw invalidResponse();
-            }
-            return content.stringValue();
-        } catch (JacksonException exception) {
+    private String streamDelta(JsonNode data) {
+        JsonNode content = data.path("choices").path(0).path("delta").path("content");
+        if (content.isMissingNode() || content.isNull()) {
+            return "";
+        }
+        if (!content.isString()) {
             throw invalidResponse();
         }
+        return content.stringValue();
     }
 
     /**
@@ -303,6 +337,23 @@ public class OpenAiCompatibleModelClient
             String defaultEndpoint,
             Duration timeout,
             ObjectNode body) {
+        return postJsonWithMetadata(config, defaultEndpoint, timeout, body).body();
+    }
+
+    /**
+     * 发送 JSON 请求并保留供应商请求标识，供对话详情使用。
+     *
+     * @param config 模型运行配置
+     * @param defaultEndpoint 默认端点
+     * @param timeout 读取超时
+     * @param body JSON 请求体
+     * @return JSON 响应和供应商请求标识
+     */
+    private JsonResponse postJsonWithMetadata(
+            ModelClientConfig config,
+            String defaultEndpoint,
+            Duration timeout,
+            ObjectNode body) {
         HttpRequest request = buildPostRequest(config, defaultEndpoint, timeout, body);
 
         HttpResponse<String> response;
@@ -324,7 +375,14 @@ public class OpenAiCompatibleModelClient
             if (json == null || !json.isObject()) {
                 throw invalidResponse();
             }
-            return json;
+            String providerRequestId = firstHeader(
+                    response.headers(),
+                    "x-request-id",
+                    "request-id");
+            if (providerRequestId == null && json.path("id").isTextual()) {
+                providerRequestId = json.path("id").stringValue();
+            }
+            return new JsonResponse(json, providerRequestId);
         } catch (JacksonException exception) {
             throw invalidResponse();
         }
@@ -437,5 +495,106 @@ public class OpenAiCompatibleModelClient
      */
     private static ModelClientException invalidResponse() {
         return new ModelClientException(ModelClientErrorCode.INVALID_RESPONSE);
+    }
+
+    /**
+     * 将非流式对话响应转换为包含真实供应商元数据的结果。
+     *
+     * @param response 供应商响应
+     * @param providerRequestId 供应商请求标识
+     * @param firstTokenLatencyMs 首字耗时
+     * @param totalLatencyMs 总耗时
+     * @return 对话结果
+     */
+    private ChatResult chatResult(
+            JsonNode response,
+            String providerRequestId,
+            Long firstTokenLatencyMs,
+            Long totalLatencyMs) {
+        JsonNode choice = response.path("choices").path(0);
+        JsonNode content = choice.path("message").path("content");
+        if (!content.isString()) {
+            throw invalidResponse();
+        }
+        JsonNode usage = response.path("usage");
+        return new ChatResult(
+                content.stringValue(),
+                textOrNull(response.path("model")),
+                textOrNull(choice.path("finish_reason")),
+                nullableNonNegativeLong(usage.path("prompt_tokens")),
+                nullableNonNegativeLong(usage.path("completion_tokens")),
+                providerRequestId,
+                firstTokenLatencyMs,
+                totalLatencyMs);
+    }
+
+    /**
+     * 解析一行 SSE JSON 数据。
+     *
+     * @param data SSE 数据
+     * @return JSON 节点
+     */
+    private JsonNode readJson(String data) {
+        try {
+            return objectMapper.readTree(data);
+        } catch (JacksonException exception) {
+            throw invalidResponse();
+        }
+    }
+
+    /**
+     * 读取供应商响应中的可选文本。
+     *
+     * @param value JSON 字段
+     * @return 非空文本或空值
+     */
+    private String textOrNull(JsonNode value) {
+        return value.isTextual() && !value.stringValue().isBlank()
+                ? value.stringValue()
+                : null;
+    }
+
+    /**
+     * 读取供应商响应中的可选非负长整数。
+     *
+     * @param value JSON 字段
+     * @return 非负数或空值
+     */
+    private Long nullableNonNegativeLong(JsonNode value) {
+        return value.isIntegralNumber() && value.asLong() >= 0
+                ? value.asLong()
+                : null;
+    }
+
+    /**
+     * 从响应头按优先级读取供应商请求标识。
+     *
+     * @param headers 响应头
+     * @param names 候选头名称
+     * @return 请求标识或空值
+     */
+    private String firstHeader(
+            java.net.http.HttpHeaders headers,
+            String... names) {
+        for (String name : names) {
+            Optional<String> value = headers.firstValue(name);
+            if (value.isPresent() && !value.get().isBlank()) {
+                return value.get();
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 计算从请求发出到当前时刻的毫秒耗时。
+     *
+     * @param startedNanos 单调时钟起点
+     * @return 非负毫秒数
+     */
+    private Long elapsedMillis(long startedNanos) {
+        return Math.max(0L, (System.nanoTime() - startedNanos) / 1_000_000L);
+    }
+
+    private record JsonResponse(JsonNode body, String providerRequestId) {
     }
 }
