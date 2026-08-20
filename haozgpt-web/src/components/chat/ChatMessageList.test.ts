@@ -86,4 +86,92 @@ describe('聊天消息列表', () => {
     expect(wrapper.text()).not.toContain('998')
     expect(wrapper.text()).not.toContain('来源位置待补充')
   })
+
+  it('回答后的引用链接和底部引用文件都按文件去重', async () => {
+    const wrapper = mount(ChatMessageList, {
+      props: {
+        messages: [{
+          id: 'assistant-4',
+          role: 'assistant',
+          content: '正式员工和实习生适用不同管理规则。',
+          status: 'completed',
+          citations: [{
+            documentId: 1,
+            documentName: '员工手册.md',
+            chunkId: 11,
+            chunkNumber: 1,
+            contentPreview: '正式员工适用固定期限劳动合同。',
+          }, {
+            documentId: 1,
+            documentName: '员工手册.md',
+            chunkId: 12,
+            chunkNumber: 2,
+            contentPreview: '实习生适用实习协议。',
+          }],
+        }],
+      },
+    })
+
+    expect(wrapper.findAll('.chat-message__citation-links button')).toHaveLength(1)
+    expect(wrapper.findAll('.citation-list li')).toHaveLength(1)
+    expect(wrapper.text().match(/员工手册\.md/g)).toHaveLength(1)
+
+    await wrapper.get('.chat-message__citation-links button').trigger('click')
+
+    expect(wrapper.emitted('selectCitation')?.[0]?.[2]).toHaveLength(2)
+  })
+
+  it('运行中显示阶段 Loading、骨架和计时，完成后显示操作栏', async () => {
+    const wrapper = mount(ChatMessageList, {
+      props: {
+        messages: [{
+          id: 'assistant-loading',
+          role: 'assistant',
+          content: '',
+          status: 'running',
+          loadingStage: '正在检索知识库',
+          startedAt: Date.now() - 1200,
+          citations: [{
+            documentId: 1,
+            documentName: '员工手册.md',
+            chunkId: 11,
+            chunkNumber: 1,
+          }],
+        }],
+      },
+    })
+
+    expect(wrapper.text()).toContain('正在检索知识库')
+    expect(wrapper.find('[aria-label="回答加载中"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('运行中')
+    expect(wrapper.find('[data-testid="copy-message-assistant-loading"]').exists())
+      .toBe(false)
+
+    await wrapper.setProps({
+      messages: [{
+        id: 'assistant-loading',
+        role: 'assistant',
+        content: '固定发薪日为次月 10 日。',
+        status: 'completed',
+        durationMs: 12840,
+        runId: 12,
+        citations: [{
+          documentId: 1,
+          documentName: '员工手册.md',
+          chunkId: 11,
+          chunkNumber: 1,
+        }],
+      }],
+    })
+
+    expect(wrapper.text()).toContain('已处理')
+    expect(wrapper.text()).toContain('12.8 s')
+    expect(wrapper.find('[data-testid="copy-message-assistant-loading"]').exists())
+      .toBe(true)
+    expect(wrapper.find('[data-testid="retry-message-assistant-loading"]').exists())
+      .toBe(true)
+
+    await wrapper.get('[data-testid="run-detail-message-assistant-loading"]').trigger('click')
+    expect(wrapper.emitted('openRunDetail')).toEqual([['assistant-loading', 12]])
+  })
 })

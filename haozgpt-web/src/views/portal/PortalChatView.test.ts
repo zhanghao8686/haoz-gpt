@@ -172,7 +172,9 @@ describe('门户正式会话', () => {
 
     await messageCitation.get('button').trigger('click')
     await flushPromises()
-    expect(runCitation.element.scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' })
+    expect(wrapper.get('[data-testid="citation-source-drawer"]').text())
+      .toContain('员工手册.pdf')
+    expect(runCitation.element.scrollIntoView).not.toHaveBeenCalled()
 
     vi.mocked(Element.prototype.scrollIntoView).mockClear()
     await runCitation.get('button').trigger('click')
@@ -245,7 +247,9 @@ describe('门户正式会话', () => {
 
     await messageCitation.get('button').trigger('click')
     await flushPromises()
-    expect(runCitation.element.scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' })
+    expect(wrapper.get('[data-testid="citation-source-drawer"]').text())
+      .toContain('员工手册.pdf')
+    expect(runCitation.element.scrollIntoView).not.toHaveBeenCalled()
 
     vi.mocked(Element.prototype.scrollIntoView).mockClear()
     await runCitation.get('button').trigger('click')
@@ -339,8 +343,9 @@ describe('门户正式会话', () => {
     await flushPromises()
 
     const runPanel = wrapper.get('[data-testid="run-panel"]')
-    expect(runPanel.text()).toContain('旧制度.md')
-    expect(runPanel.text()).not.toContain('新制度.md')
+    expect(wrapper.get('[data-testid="citation-source-drawer"]').text())
+      .toContain('旧制度.md')
+    expect(runPanel.text()).toContain('新制度.md')
 
     vi.mocked(Element.prototype.scrollIntoView).mockClear()
     await runPanel.get('[id^="run-panel-"] button').trigger('click')

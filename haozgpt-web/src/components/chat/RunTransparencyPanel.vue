@@ -20,7 +20,7 @@ defineProps<{
 const emit = defineEmits<{
   close: []
   openDetail: []
-  selectCitation: [citation: ChatCitation]
+  selectCitation: [citation: ChatCitation, citations: ChatCitation[]]
 }>()
 
 /**
@@ -110,9 +110,10 @@ function duration(durationMs?: number): string {
       <h3>引用来源</h3>
       <CitationList
         :citations="run.citations"
+        group-by-document
         id-prefix="run-panel"
         show-preview
-        @select="emit('selectCitation', $event)"
+        @select="(citation, citations) => emit('selectCitation', citation, citations)"
       />
     </section>
 

@@ -24,12 +24,21 @@ export interface ChatCitation {
   contentPreview?: string
 }
 
+export interface ChatCitationGroup {
+  key: string
+  documentName: string
+  citations: ChatCitation[]
+}
+
 export interface ChatMessage {
   id: string
   role: 'user' | 'assistant'
   content: string
   status: ChatMessageStatus
   citations: ChatCitation[]
+  loadingStage?: string
+  startedAt?: number
+  durationMs?: number
   runId?: number
   requestId?: string
   error?: string
@@ -111,6 +120,8 @@ export function createAssistantMessage(id: string): ChatMessage {
     content: '',
     status: 'running',
     citations: [],
+    loadingStage: '正在分析问题',
+    startedAt: Date.now(),
   }
 }
 
@@ -151,10 +162,58 @@ export function extractOutputText(value: unknown): string {
  * @return 稳定去重键
  */
 export function citationKey(citation: ChatCitation): string {
-  if (citation.documentId && citation.chunkId && citation.indexVersion) {
+  if (
+    citation.documentId !== undefined
+    && citation.chunkId !== undefined
+    && citation.indexVersion !== undefined
+  ) {
     return `${citation.documentId}:${citation.chunkId}:${citation.indexVersion}`
   }
-  return `${citation.documentName}:${citation.position ?? ''}:${citation.headingPath ?? ''}`
+  return [
+    citationDocumentKey(citation),
+    citation.chunkId ?? '',
+    citation.position ?? '',
+    citation.chunkNumber ?? '',
+    citation.pageNumber ?? '',
+    citation.headingPath ?? '',
+    citation.contentPreview ?? '',
+  ].join(':')
+}
+
+/**
+ * 生成按文件维度归并引用的稳定键。
+ *
+ * @param citation 引用信息
+ * @return 文件归并键
+ */
+export function citationDocumentKey(citation: ChatCitation): string {
+  return citation.documentId !== undefined
+    ? `document:${citation.documentId}`
+    : `name:${citation.documentName}`
+}
+
+/**
+ * 将多个分片引用归并为文件列表，保留文件内的分片顺序。
+ *
+ * @param citations 分片引用
+ * @return 文件维度的引用分组
+ */
+export function groupCitationsByDocument(citations: ChatCitation[]): ChatCitationGroup[] {
+  const groups = new Map<string, ChatCitationGroup>()
+  citations.forEach(citation => {
+    const key = citationDocumentKey(citation)
+    const current = groups.get(key)
+    if (current) {
+      current.citations.push(citation)
+      return
+    }
+    groups.set(key, {
+      key,
+      documentName: citation.documentName,
+      citations: [citation],
+    })
+  })
+  return [...groups.values()]
 }
 
 /**
@@ -237,12 +296,14 @@ export function mergeAgentRunEvent(
     run.definitionVersion = number(data.definitionVersion)
     run.workflowVersion = number(data.workflowVersion)
     message.runId = run.runId
+    message.loadingStage = '正在分析问题'
     return
   }
 
   if (eventType === 'node_started') {
     const nodeId = text(data.nodeId)
     const nodeType = text(data.nodeType)
+    message.loadingStage = loadingStageForNode(nodeType)
     if (nodeId) {
       upsertRunStep(run, {
         nodeId,
@@ -257,6 +318,7 @@ export function mergeAgentRunEvent(
   if (eventType === 'node_output') {
     const nodeId = text(data.nodeId)
     const nodeType = text(data.nodeType)
+    message.loadingStage = loadingStageForNode(nodeType, true)
     if (nodeId) {
       upsertRunStep(run, {
         nodeId,
@@ -271,11 +333,13 @@ export function mergeAgentRunEvent(
   }
 
   if (eventType === 'text_delta') {
+    message.loadingStage = '正在生成回答'
     message.content += text(data.delta ?? data.text ?? data.content)
     return
   }
 
   if (eventType === 'citation') {
+    message.loadingStage = '正在整理引用'
     const citationData = record(data.citation) ?? data
     const documentName = text(citationData.documentName)
     if (!documentName) {
@@ -322,6 +386,8 @@ export function mergeAgentRunEvent(
     message.content ||= extractOutputText(data.finalOutput ?? data.output)
       || '本次运行没有返回内容'
     message.status = 'completed'
+    message.loadingStage = undefined
+    message.durationMs = number(data.durationMs)
     run.status = 'completed'
     run.durationMs = number(data.durationMs)
     return
@@ -330,6 +396,8 @@ export function mergeAgentRunEvent(
   if (eventType === 'run_failed') {
     const error = text(data.message ?? data.detail) || '本次回答失败，请重试'
     message.status = 'failed'
+    message.loadingStage = undefined
+    message.durationMs = number(data.durationMs)
     message.error = error
     message.requestId = optionalText(data.requestId)
     run.status = 'failed'
@@ -362,12 +430,16 @@ export function useAgentRun() {
     }
     resetRun(run)
     request.assistantMessage.status = 'running'
+    request.assistantMessage.loadingStage = '正在分析问题'
+    request.assistantMessage.startedAt ??= Date.now()
+    request.assistantMessage.durationMs = undefined
     request.assistantMessage.error = undefined
     request.assistantMessage.requestId = undefined
     isRunning.value = true
     const activeController = new AbortController()
     const handleUnauthorizedResponse = createUnauthorizedResponseHandler()
     controller = activeController
+    const startedAt = request.assistantMessage.startedAt ?? Date.now()
 
     try {
       const response = await fetch(request.endpoint, {
@@ -405,6 +477,7 @@ export function useAgentRun() {
       }
       if (activeController.signal.aborted) {
         request.assistantMessage.status = 'stopped'
+        request.assistantMessage.loadingStage = undefined
         run.status = 'stopped'
         return
       }
@@ -417,11 +490,14 @@ export function useAgentRun() {
       }
       if (activeController.signal.aborted) {
         request.assistantMessage.status = 'stopped'
+        request.assistantMessage.loadingStage = undefined
         run.status = 'stopped'
       } else {
         const message = error instanceof Error ? error.message : '本次回答失败，请重试'
         const responseError = error instanceof AgentRunResponseError ? error : undefined
         request.assistantMessage.status = 'failed'
+        request.assistantMessage.loadingStage = undefined
+        request.assistantMessage.durationMs = undefined
         request.assistantMessage.error = message
         request.assistantMessage.requestId = responseError?.requestId
         run.status = 'failed'
@@ -432,6 +508,15 @@ export function useAgentRun() {
       }
     } finally {
       if (controller === activeController) {
+        if (
+          request.assistantMessage.status !== 'running'
+          && request.assistantMessage.durationMs === undefined
+        ) {
+          request.assistantMessage.durationMs = Date.now() - startedAt
+        }
+        request.assistantMessage.loadingStage = request.assistantMessage.status === 'running'
+          ? request.assistantMessage.loadingStage
+          : undefined
         controller = undefined
         isRunning.value = false
       }
@@ -461,6 +546,7 @@ export function useAgentRun() {
     if (!preserveCurrentRun) {
       run.status = message.status === 'running' ? 'stopped' : message.status
       run.runId = message.runId
+      run.durationMs = message.durationMs
       run.error = message.error
       run.requestId = message.requestId
     }
@@ -551,6 +637,23 @@ function nodeLabel(nodeType: string): string {
     CONDITION: '判断条件',
     END: '整理回复',
   }[nodeType] ?? nodeType) || '运行节点'
+}
+
+/**
+ * 将节点事件转换为回答 Loading 阶段。
+ *
+ * @param nodeType 节点类型
+ * @param completed 是否已完成节点
+ * @return Loading 阶段文案
+ */
+function loadingStageForNode(nodeType: string, completed = false): string {
+  if (nodeType === 'KNOWLEDGE') {
+    return completed ? '正在整理引用' : '正在检索知识库'
+  }
+  if (nodeType === 'LLM') {
+    return '正在生成回答'
+  }
+  return completed ? '正在整理回答' : `正在处理${nodeLabel(nodeType)}`
 }
 
 /**

@@ -45,7 +45,7 @@ const pageError = ref('')
 const isLoading = ref(true)
 const runPanelOpen = ref(false)
 const runDetailOpen = ref(false)
-const sourceCitation = ref<ChatCitation>()
+const sourceCitations = ref<ChatCitation[]>([])
 const runner = useAgentRun()
 const sessionId = createPublicSessionId()
 let messageSequence = 0
@@ -118,7 +118,7 @@ async function sendMessage(content: string): Promise<void> {
   const assistantMessage = createAssistantMessage(`public-assistant-${messageSequence}`)
   messages.value.push(userMessage, assistantMessage)
   const reactiveAssistantMessage = messages.value[messages.value.length - 1]
-  sourceCitation.value = undefined
+  sourceCitations.value = []
   runDetailOpen.value = false
 
   await runner.start({
@@ -155,29 +155,45 @@ async function sendSuggestedQuestion(question: string): Promise<void> {
 }
 
 /**
- * 打开运行详情并定位当前引用。
+ * 打开回答引用的文件分片弹窗。
  *
  * @param citation 回答引用
  * @param messageId 引用所属消息标识
+ * @param citations 同一文件的全部引用分片
  */
-async function selectRunCitation(citation: ChatCitation, messageId: string): Promise<void> {
+function openCitationSource(
+  citation: ChatCitation,
+  _messageId: string,
+  citations: ChatCitation[],
+): void {
+  sourceCitations.value = citations.length ? citations : [citation]
+  runPanelOpen.value = false
+}
+
+/**
+ * 打开回答对应的运行摘要。
+ *
+ * @param messageId 消息标识
+ * @param _runId 运行主键
+ */
+function openMessageRunDetail(messageId: string, _runId?: number): void {
   const message = messages.value.find(item => item.id === messageId)
   if (message) {
     runner.restore(message)
   }
-  sourceCitation.value = citation
   runPanelOpen.value = true
-  await nextTick()
-  const target = document.getElementById(citationElementId('run-panel', citation))
-  target?.scrollIntoView({ block: 'nearest' })
 }
 
 /**
  * 从运行详情引用返回最近一条包含该来源的回答。
  *
  * @param citation 引用
+ * @param citations 同一文件的全部引用分片
  */
-async function selectMessageCitation(citation: ChatCitation): Promise<void> {
+async function selectMessageCitation(
+  citation: ChatCitation,
+  citations: ChatCitation[],
+): Promise<void> {
   const key = citationKey(citation)
   const matchingMessages = [...messages.value].reverse().filter(item =>
     item.citations.some(existing => citationKey(existing) === key))
@@ -186,7 +202,7 @@ async function selectMessageCitation(citation: ChatCitation): Promise<void> {
   if (!message) {
     return
   }
-  sourceCitation.value = citation
+  sourceCitations.value = citations.length ? citations : [citation]
   runPanelOpen.value = false
   await nextTick()
   const target = document.getElementById(
@@ -242,7 +258,8 @@ onBeforeUnmount(runner.stop)
             || publicAgent.description
             || '向我发送一条消息开始对话。'"
           @retry="retryMessage"
-          @select-citation="selectRunCitation"
+          @open-run-detail="openMessageRunDetail"
+          @select-citation="openCitationSource"
         />
         <div
           v-if="!messages.length && publicAgent.suggestedQuestions.length"
@@ -273,9 +290,9 @@ onBeforeUnmount(runner.stop)
         @select-citation="selectMessageCitation"
       />
       <CitationSourceDrawer
-        :citation="sourceCitation"
-        :open="Boolean(sourceCitation)"
-        @close="sourceCitation = undefined"
+        :citations="sourceCitations"
+        :open="sourceCitations.length > 0"
+        @close="sourceCitations = []"
       />
       <RunDetailDrawer
         :run="runner.run"

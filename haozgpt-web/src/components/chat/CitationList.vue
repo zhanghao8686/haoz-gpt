@@ -1,38 +1,65 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import { BookOpenText, ChevronRight } from '@lucide/vue'
 import {
   citationElementId,
   citationLocation,
+  groupCitationsByDocument,
   type ChatCitation,
 } from '../../composables/useAgentRun'
 
-const { citations, idPrefix = 'citation', showPreview = false } = defineProps<{
+interface CitationListItem {
+  citation: ChatCitation
+  citations: ChatCitation[]
+}
+
+const props = withDefaults(defineProps<{
   citations: ChatCitation[]
   idPrefix?: string
   showPreview?: boolean
-}>()
+  groupByDocument?: boolean
+}>(), {
+  idPrefix: 'citation',
+  showPreview: false,
+  groupByDocument: false,
+})
 
 const emit = defineEmits<{
-  select: [citation: ChatCitation]
+  select: [citation: ChatCitation, citations: ChatCitation[]]
 }>()
+
+const items = computed<CitationListItem[]>(() => props.groupByDocument
+  ? groupCitationsByDocument(props.citations).map(group => ({
+    citation: group.citations[0],
+    citations: group.citations,
+  }))
+  : props.citations.map(citation => ({
+    citation,
+    citations: [citation],
+  })))
 
 </script>
 
 <template>
   <ol class="citation-list" aria-label="回答引用">
     <li
-      v-for="(citation, index) in citations"
-      :id="citationElementId(idPrefix, citation)"
-      :key="`${citation.documentId}-${citation.chunkId}-${citation.indexVersion}-${index}`"
+      v-for="(item, index) in items"
+      :id="citationElementId(props.idPrefix, item.citation)"
+      :key="`${item.citation.documentId}-${item.citation.documentName}-${index}`"
     >
-      <button type="button" @click="emit('select', citation)">
+      <button type="button" @click="emit('select', item.citation, item.citations)">
         <span class="citation-list__index">{{ index + 1 }}</span>
         <BookOpenText :size="14" />
           <span class="citation-list__content">
-            <strong>{{ citation.documentName }}</strong>
-            <small v-if="citationLocation(citation)">{{ citationLocation(citation) }}</small>
-            <p v-if="showPreview && citation.contentPreview" class="citation-list__preview">
-              {{ citation.contentPreview }}
+            <strong>{{ item.citation.documentName }}</strong>
+            <small v-if="item.citations.length > 1">
+              {{ item.citations.length }} 个分片
+            </small>
+            <small v-else-if="citationLocation(item.citation)">
+              {{ citationLocation(item.citation) }}
+            </small>
+            <p v-if="props.showPreview && item.citation.contentPreview" class="citation-list__preview">
+              {{ item.citation.contentPreview }}
             </p>
         </span>
         <ChevronRight :size="14" />

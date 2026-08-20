@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import { FileText, X } from '@lucide/vue'
 import {
+  citationKey,
   citationLocation,
   renderSafeMarkdown,
   type ChatCitation,
@@ -10,49 +11,75 @@ import {
 const props = defineProps<{
   open?: boolean
   citation?: ChatCitation
+  citations?: ChatCitation[]
 }>()
 
 const emit = defineEmits<{
   close: []
 }>()
 
-const sourceContent = computed(() =>
-  props.citation?.content || props.citation?.contentPreview || '',
-)
+const sourceCitations = computed(() => {
+  const candidates = props.citations?.length
+    ? props.citations
+    : props.citation
+      ? [props.citation]
+      : []
+  const seen = new Set<string>()
+  return candidates.filter(citation => {
+    const key = citationKey(citation)
+    if (seen.has(key)) {
+      return false
+    }
+    seen.add(key)
+    return true
+  })
+})
+
+const documentName = computed(() => sourceCitations.value[0]?.documentName || '')
 
 /**
- * 将来源正文安全地渲染为 Markdown。
+ * 将来源分片正文安全地渲染为 Markdown。
  *
+ * @param citation 来源分片
  * @return 安全 HTML
  */
-const sourceHtml = computed(() => renderSafeMarkdown(sourceContent.value))
+function sourceHtml(citation: ChatCitation): string {
+  return renderSafeMarkdown(citation.content || citation.contentPreview || '')
+}
 </script>
 
 <template>
   <aside
-    v-if="open && citation"
+    v-if="open && sourceCitations.length"
     class="citation-source-drawer"
     data-testid="citation-source-drawer"
     aria-label="引用来源"
   >
     <header class="citation-source-drawer__header">
       <div>
-        <span>引用来源</span>
-        <strong><FileText :size="15" />{{ citation.documentName }}</strong>
+        <span>引用文件</span>
+        <strong><FileText :size="15" />{{ documentName }}</strong>
       </div>
       <button type="button" title="关闭引用来源" aria-label="关闭引用来源" @click="emit('close')">
         <X :size="17" />
       </button>
     </header>
 
-    <div v-if="citationLocation(citation)" class="citation-source-drawer__location">
-      {{ citationLocation(citation) }}
+    <div class="citation-source-drawer__summary">
+      共 {{ sourceCitations.length }} 个分片
     </div>
 
-    <div v-if="sourceContent" class="citation-source-drawer__content" v-html="sourceHtml" />
-    <p v-else class="citation-source-drawer__empty">
-      当前运行只保留了来源摘要，历史消息恢复后可查看完整正文。
-    </p>
+    <ol class="citation-source-drawer__chunks">
+      <li v-for="(citation, index) in sourceCitations" :key="citationKey(citation)">
+        <div v-if="citationLocation(citation)" class="citation-source-drawer__location">
+          {{ citationLocation(citation) }}
+        </div>
+        <div v-if="citation.content || citation.contentPreview" class="citation-source-drawer__content" v-html="sourceHtml(citation)" />
+        <p v-else class="citation-source-drawer__empty">
+          第 {{ index + 1 }} 个分片没有可展示的正文。
+        </p>
+      </li>
+    </ol>
   </aside>
 </template>
 
@@ -121,8 +148,35 @@ const sourceHtml = computed(() => renderSafeMarkdown(sourceContent.value))
   line-height: 1.5;
 }
 
+.citation-source-drawer__summary {
+  padding: 10px 18px;
+  color: var(--color-subtle);
+  background: #fbfcfe;
+  border-bottom: 1px solid var(--color-line-soft);
+  font-size: 10px;
+}
+
+.citation-source-drawer__chunks {
+  display: grid;
+  gap: 14px;
+  margin: 0;
+  padding: 16px 18px 32px;
+  list-style: none;
+}
+
+.citation-source-drawer__chunks li {
+  overflow: hidden;
+  background: #fbfcfe;
+  border: 1px solid var(--color-line-soft);
+  border-radius: 6px;
+}
+
+.citation-source-drawer__chunks .citation-source-drawer__location {
+  border-bottom: 1px solid var(--color-line-soft);
+}
+
 .citation-source-drawer__content {
-  padding: 20px 18px 32px;
+  padding: 14px 16px 16px;
   color: #2f3d3a;
   font-size: 12px;
   line-height: 1.75;

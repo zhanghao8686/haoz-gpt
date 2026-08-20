@@ -1,7 +1,17 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
-import { Bot, Check, CircleStop, Copy, LoaderCircle, RefreshCw } from '@lucide/vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import {
+  Bot,
+  Check,
+  CircleStop,
+  Copy,
+  LoaderCircle,
+  Link2,
+  PanelRightOpen,
+  RefreshCw,
+} from '@lucide/vue'
+import {
+  groupCitationsByDocument,
   renderSafeMarkdown,
   type ChatCitation,
   type ChatMessage,
@@ -16,14 +26,19 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   retry: [messageId: string]
-  selectCitation: [citation: ChatCitation, messageId: string]
+  openRunDetail: [messageId: string, runId?: number]
+  selectCitation: [citation: ChatCitation, messageId: string, citations: ChatCitation[]]
 }>()
 
 const messageList = ref<HTMLElement>()
 const copiedMessageId = ref<string>()
+const clock = ref(Date.now())
+let elapsedTimer: ReturnType<typeof setInterval> | undefined
 const messageFingerprint = computed(() => props.messages
   .map(message => `${message.id}:${message.content.length}:${message.status}`)
   .join('|'))
+const hasRunningMessage = computed(() => props.messages.some(message =>
+  message.role === 'assistant' && message.status === 'running'))
 
 /**
  * 将完成或失败消息渲染为安全 Markdown。
@@ -33,6 +48,30 @@ const messageFingerprint = computed(() => props.messages
  */
 function messageHtml(message: ChatMessage): string {
   return renderSafeMarkdown(message.content)
+}
+
+/**
+ * 获取消息对应的文件引用分组。
+ *
+ * @param citations 消息分片引用
+ * @return 文件维度引用分组
+ */
+function citationGroups(citations: ChatCitation[]) {
+  return groupCitationsByDocument(citations)
+}
+
+/**
+ * 格式化消息运行耗时。
+ *
+ * @param message 助手消息
+ * @return 秒级耗时
+ */
+function messageDuration(message: ChatMessage): string {
+  const durationMs = message.durationMs
+    ?? (message.status === 'running' && message.startedAt
+      ? Math.max(0, clock.value - message.startedAt)
+      : undefined)
+  return durationMs === undefined ? '' : `${(durationMs / 1000).toFixed(1)} s`
 }
 
 /**
@@ -63,6 +102,23 @@ async function scrollToLatest(): Promise<void> {
 }
 
 watch(messageFingerprint, scrollToLatest)
+watch(hasRunningMessage, (running) => {
+  if (running && !elapsedTimer) {
+    clock.value = Date.now()
+    elapsedTimer = setInterval(() => {
+      clock.value = Date.now()
+    }, 200)
+  }
+  if (!running && elapsedTimer) {
+    clearInterval(elapsedTimer)
+    elapsedTimer = undefined
+  }
+}, { immediate: true })
+onBeforeUnmount(() => {
+  if (elapsedTimer) {
+    clearInterval(elapsedTimer)
+  }
+})
 </script>
 
 <template>
@@ -85,30 +141,38 @@ watch(messageFingerprint, scrollToLatest)
       </div>
       <div class="chat-message__body">
         <div
+          v-if="message.role === 'assistant' && message.status === 'running'"
+          class="chat-message__progress"
+          aria-live="polite"
+        >
+          <LoaderCircle class="spin" :size="15" />
+          <span>{{ message.loadingStage || '正在生成回答' }}</span>
+          <small>{{ messageDuration(message) }}</small>
+        </div>
+        <div
+          v-else-if="message.role === 'assistant' && message.status === 'completed'"
+          class="chat-message__processed"
+        >
+          <Check :size="14" />
+          已处理
+        </div>
+        <div
+          v-if="message.role === 'assistant'
+            && message.status === 'running'
+            && !message.content"
+          class="chat-message__skeleton"
+          aria-label="回答加载中"
+        >
+          <span class="chat-message__skeleton-line chat-message__skeleton-line--long" />
+          <span class="chat-message__skeleton-line chat-message__skeleton-line--medium" />
+          <span class="chat-message__skeleton-line chat-message__skeleton-line--short" />
+        </div>
+        <div
           v-if="message.role === 'assistant' && message.content"
           class="chat-markdown"
           v-html="messageHtml(message)"
         />
         <p v-else-if="message.content" class="chat-plain-text">{{ message.content }}</p>
-        <div
-          v-if="message.role === 'assistant' && message.content && message.status !== 'failed'"
-          class="chat-message__actions"
-        >
-          <button
-            type="button"
-            :data-testid="`copy-message-${message.id}`"
-            :title="copiedMessageId === message.id ? '已复制' : '复制回答'"
-            :aria-label="copiedMessageId === message.id ? '已复制' : '复制回答'"
-            @click="copyMessage(message)"
-          >
-            <Check v-if="copiedMessageId === message.id" :size="13" />
-            <Copy v-else :size="13" />
-          </button>
-        </div>
-        <span v-else-if="message.status === 'running'" class="chat-running">
-          <LoaderCircle class="spin" :size="14" />
-          正在生成回答
-        </span>
 
         <div v-if="message.status === 'stopped'" class="chat-message__status">
           <CircleStop :size="13" />
@@ -129,12 +193,91 @@ watch(messageFingerprint, scrollToLatest)
           </button>
         </div>
 
-        <CitationList
-          v-if="message.citations.length"
-          :citations="message.citations"
-          :id-prefix="`message-${message.id}`"
-          @select="emit('selectCitation', $event, message.id)"
-        />
+        <div
+          v-if="message.role === 'assistant' && message.content && message.citations.length"
+          class="chat-message__citation-links"
+          aria-label="回答引用链接"
+        >
+          <button
+            v-for="(group, index) in citationGroups(message.citations)"
+            :key="group.key"
+            type="button"
+            :title="`查看引用文件：${group.documentName}`"
+            :aria-label="`查看引用文件：${group.documentName}`"
+            @click="emit(
+              'selectCitation',
+              group.citations[0],
+              message.id,
+              group.citations,
+            )"
+          >
+            <Link2 :size="12" />
+            <span>{{ index + 1 }}</span>
+          </button>
+        </div>
+
+        <div v-if="message.citations.length" class="chat-message__sources">
+          <div class="chat-message__sources-header">
+            <span>共 {{ citationGroups(message.citations).length }} 个引用文件</span>
+            <Link2 :size="12" />
+          </div>
+          <CitationList
+            :citations="message.citations"
+            group-by-document
+            :id-prefix="`message-${message.id}`"
+            @select="(citation, citations) => emit(
+              'selectCitation',
+              citation,
+              message.id,
+              citations,
+            )"
+          />
+        </div>
+
+        <div
+          v-if="message.role === 'assistant'
+            && (message.status === 'running' || message.content)"
+          class="chat-message__actions"
+        >
+          <span v-if="message.status === 'running'" class="chat-message__running-time">
+            <LoaderCircle class="spin" :size="13" />
+            运行中 {{ messageDuration(message) }}
+          </span>
+          <template v-else-if="message.status !== 'failed'">
+            <button
+              type="button"
+              :data-testid="`copy-message-${message.id}`"
+              :title="copiedMessageId === message.id ? '已复制' : '复制回答'"
+              :aria-label="copiedMessageId === message.id ? '已复制' : '复制回答'"
+              @click="copyMessage(message)"
+            >
+              <Check v-if="copiedMessageId === message.id" :size="13" />
+              <Copy v-else :size="13" />
+            </button>
+            <button
+              type="button"
+              :data-testid="`retry-message-${message.id}`"
+              title="重新生成"
+              aria-label="重新生成"
+              @click="emit('retry', message.id)"
+            >
+              <RefreshCw :size="13" />
+            </button>
+            <button
+              v-if="message.runId"
+              type="button"
+              :data-testid="`run-detail-message-${message.id}`"
+              title="运行详情"
+              @click="emit('openRunDetail', message.id, message.runId)"
+            >
+              <PanelRightOpen :size="13" />
+              <span>运行详情</span>
+            </button>
+            <span v-if="messageDuration(message)" class="chat-message__duration">
+              {{ messageDuration(message) }}
+            </span>
+          </template>
+        </div>
       </div>
     </article>
   </section>
@@ -244,13 +387,121 @@ watch(messageFingerprint, scrollToLatest)
   line-height: 1.7;
 }
 
-.chat-running,
 .chat-message__status {
   display: inline-flex;
   align-items: center;
   gap: 7px;
   color: #748092;
   font-size: 11px;
+}
+
+.chat-message__progress,
+.chat-message__processed {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: #718096;
+  font-size: 11px;
+}
+
+.chat-message__progress small {
+  margin-left: auto;
+  color: #9aa5b4;
+  font-size: 10px;
+}
+
+.chat-message__processed {
+  color: #5d6b7e;
+}
+
+.chat-message__processed svg {
+  color: #277b6e;
+}
+
+.chat-message__skeleton {
+  display: grid;
+  gap: 8px;
+  width: min(470px, 100%);
+  margin-top: 13px;
+}
+
+.chat-message__skeleton-line {
+  display: block;
+  height: 9px;
+  border-radius: 999px;
+  background: #e8edf3;
+  animation: chat-skeleton-pulse 1.25s ease-in-out infinite;
+}
+
+.chat-message__skeleton-line--long {
+  width: 92%;
+}
+
+.chat-message__skeleton-line--medium {
+  width: 72%;
+  animation-delay: 90ms;
+}
+
+.chat-message__skeleton-line--short {
+  width: 48%;
+  animation-delay: 180ms;
+}
+
+@keyframes chat-skeleton-pulse {
+  0%,
+  100% {
+    opacity: 0.52;
+  }
+
+  50% {
+    opacity: 1;
+  }
+}
+
+.chat-message__actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-height: 26px;
+  margin-top: 13px;
+  padding-top: 9px;
+  color: #7c899a;
+  border-top: 1px solid #edf0f4;
+}
+
+.chat-message__actions button {
+  min-height: 25px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 6px;
+  color: #7a8797;
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  font-size: 10px;
+}
+
+.chat-message__actions button:hover {
+  color: #2d62b8;
+  background: #f2f6fc;
+}
+
+.chat-message__running-time {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #6f7e90;
+  font-size: 10px;
+}
+
+.chat-message__duration {
+  margin-left: 5px;
+  padding-left: 9px;
+  color: #8793a2;
+  border-left: 1px solid #e1e6ec;
+  font-size: 10px;
 }
 
 .chat-message__status {
@@ -381,6 +632,50 @@ watch(messageFingerprint, scrollToLatest)
 
 .chat-markdown :deep(a) {
   color: var(--color-accent-strong);
+}
+
+.chat-message__citation-links {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 10px;
+}
+
+.chat-message__citation-links button {
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 0;
+  color: #2866c8;
+  background: #eef4ff;
+  border: 1px solid #d4e2ff;
+  border-radius: 50%;
+  font-size: 9px;
+}
+
+.chat-message__citation-links button:hover {
+  color: #174f9f;
+  background: #e1ebff;
+}
+
+.chat-message__sources {
+  margin-top: 12px;
+}
+
+.chat-message__sources-header {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 2px;
+  color: #738092;
+  font-size: 10px;
+}
+
+.chat-message__sources-header svg {
+  color: #8a99ad;
 }
 
 @media (max-width: 720px) {

@@ -26,10 +26,12 @@ describe('Agent 流式运行状态', () => {
       event: 'node_started',
       data: { nodeId: 'knowledge', nodeType: 'KNOWLEDGE' },
     })
+    expect(message.loadingStage).toBe('正在检索知识库')
     mergeAgentRunEvent(message, run, {
       event: 'text_delta',
       data: { nodeId: 'llm', nodeType: 'LLM', delta: '第一段' },
     })
+    expect(message.loadingStage).toBe('正在生成回答')
     mergeAgentRunEvent(message, run, {
       event: 'text_delta',
       data: { nodeId: 'llm', nodeType: 'LLM', delta: '第二段' },
@@ -50,6 +52,8 @@ describe('Agent 流式运行状态', () => {
 
     expect(message.content).toBe('第一段第二段')
     expect(message.status).toBe('completed')
+    expect(message.loadingStage).toBeUndefined()
+    expect(message.durationMs).toBe(620)
     expect(message.runId).toBe(12)
     expect(run.status).toBe('completed')
     expect(run.agentType).toBe('CONVERSATION')

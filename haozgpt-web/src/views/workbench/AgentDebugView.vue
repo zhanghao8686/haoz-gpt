@@ -4,6 +4,7 @@ import { Bot, PanelRightOpen, Workflow } from '@lucide/vue'
 import { useRouter } from 'vue-router'
 import ChatComposer from '../../components/chat/ChatComposer.vue'
 import ChatMessageList from '../../components/chat/ChatMessageList.vue'
+import CitationSourceDrawer from '../../components/chat/CitationSourceDrawer.vue'
 import RunTransparencyPanel from '../../components/chat/RunTransparencyPanel.vue'
 import {
   citationElementId,
@@ -20,6 +21,7 @@ const router = useRouter()
 const messages = ref<ChatMessage[]>([])
 const draftMessage = ref('')
 const runPanelOpen = ref(false)
+const sourceCitations = ref<ChatCitation[]>([])
 const runner = useAgentRun()
 const sessionId = createSessionId()
 let messageSequence = 0
@@ -105,28 +107,41 @@ async function returnToWorkflow(): Promise<void> {
 }
 
 /**
- * 从回答引用跳转到运行详情引用。
+ * 打开回答引用的文件分片弹窗。
  *
  * @param citation 回答引用
  * @param messageId 引用所属消息标识
+ * @param citations 同一文件的全部引用分片
  */
-async function selectRunCitation(citation: ChatCitation, messageId: string): Promise<void> {
-  const message = messages.value.find(item => item.id === messageId)
-  if (message) {
-    runner.restore(message)
-  }
+function openCitationSource(
+  citation: ChatCitation,
+  _messageId: string,
+  citations: ChatCitation[],
+): void {
+  sourceCitations.value = citations.length ? citations : [citation]
+  runPanelOpen.value = false
+}
+
+/**
+ * 打开回答对应的运行摘要。
+ *
+ * @param _messageId 消息标识
+ * @param _runId 运行主键
+ */
+function openMessageRunDetail(_messageId: string, _runId?: number): void {
   runPanelOpen.value = true
-  await nextTick()
-  const target = document.getElementById(citationElementId('run-panel', citation))
-  target?.scrollIntoView({ block: 'nearest' })
 }
 
 /**
  * 从运行详情引用返回最近一条包含该来源的回答。
  *
  * @param citation 运行引用
+ * @param citations 同一文件的全部引用分片
  */
-async function selectMessageCitation(citation: ChatCitation): Promise<void> {
+async function selectMessageCitation(
+  citation: ChatCitation,
+  citations: ChatCitation[],
+): Promise<void> {
   const key = citationKey(citation)
   const matchingMessages = [...messages.value].reverse().filter(item =>
     item.citations.some(existing => citationKey(existing) === key))
@@ -135,6 +150,7 @@ async function selectMessageCitation(citation: ChatCitation): Promise<void> {
   if (!message) {
     return
   }
+  sourceCitations.value = citations.length ? citations : [citation]
   runPanelOpen.value = false
   await nextTick()
   const target = document.getElementById(
@@ -171,7 +187,8 @@ onBeforeUnmount(runner.stop)
           empty-title="测试当前 Agent 草稿"
           empty-description="发送问题，检查回答、工作流节点和知识库引用。"
           @retry="retryMessage"
-          @select-citation="selectRunCitation"
+          @open-run-detail="openMessageRunDetail"
+          @select-citation="openCitationSource"
         />
         <button
           v-if="canReturnToWorkflow"
@@ -197,6 +214,11 @@ onBeforeUnmount(runner.stop)
         :open="runPanelOpen"
         @close="runPanelOpen = false"
         @select-citation="selectMessageCitation"
+      />
+      <CitationSourceDrawer
+        :citations="sourceCitations"
+        :open="sourceCitations.length > 0"
+        @close="sourceCitations = []"
       />
     </div>
   </section>

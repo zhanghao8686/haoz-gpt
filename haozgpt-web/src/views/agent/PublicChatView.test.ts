@@ -133,7 +133,8 @@ describe('PublicChatView', () => {
     const runCitation = wrapper.get('[id^="run-panel-"]')
     await messageCitation.get('button').trigger('click')
     await flushPromises()
-    expect(runCitation.element.scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' })
+    expect(wrapper.get('[data-testid="citation-source-drawer"]').text()).toContain('guide.md')
+    expect(runCitation.element.scrollIntoView).not.toHaveBeenCalled()
 
     vi.mocked(Element.prototype.scrollIntoView).mockClear()
     await runCitation.get('button').trigger('click')
@@ -157,11 +158,20 @@ describe('PublicChatView', () => {
     await flushPromises()
     expect(wrapper.get('[data-testid="run-panel"]').text()).toContain('release.md')
 
-    const messageCitations = wrapper.findAll('[id^="message-"]')
-    await messageCitations[0].get('button').trigger('click')
+    await wrapper.get('[data-testid="run-detail-message-public-assistant-2"]').trigger('click')
     await flushPromises()
     expect(wrapper.get('[data-testid="run-panel"]').text()).toContain('guide.md')
     expect(wrapper.get('[data-testid="run-panel"]').text()).not.toContain('release.md')
+
+    await wrapper.get('[data-testid="run-detail-message-public-assistant-4"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="run-panel"]').text()).toContain('release.md')
+
+    const messageCitations = wrapper.findAll('[id^="message-"]')
+    await messageCitations[0].get('button').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="citation-source-drawer"]').text()).toContain('guide.md')
+    expect(wrapper.get('[data-testid="run-panel"]').text()).toContain('release.md')
   })
 
   it('兼容旧发布数据缺少预设问题字段', async () => {

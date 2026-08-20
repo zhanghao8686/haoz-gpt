@@ -30,6 +30,7 @@ interface DebugMessage {
   runId?: number
   citations?: ChatCitation[]
   status?: string
+  durationMs?: number
   requestId?: string
 }
 
@@ -58,7 +59,8 @@ const isResetting = ref(false)
 const pageError = ref('')
 const runPanelOpen = ref(false)
 const runDetailOpen = ref(false)
-const sourceCitation = ref<ChatCitation>()
+const selectedRunId = ref<number>()
+const sourceCitations = ref<ChatCitation[]>([])
 const runner = useAgentRun()
 let messageSequence = 0
 let loadSequence = 0
@@ -109,6 +111,7 @@ function toChatMessage(message: DebugMessage): ChatMessage {
     content: status === 'failed' || stoppedFallback ? '' : message.content,
     status,
     citations: message.citations ?? [],
+    durationMs: message.durationMs,
     runId: message.runId,
     requestId: message.requestId,
     error: status === 'failed' ? message.content : undefined,
@@ -160,11 +163,12 @@ async function initializeConversation(): Promise<void> {
   runner.restore()
   conversation.value = undefined
   messages.value = []
-  sourceCitation.value = undefined
+  sourceCitations.value = []
   runDetailOpen.value = false
+  selectedRunId.value = undefined
   isLoading.value = true
   pageError.value = ''
-  sourceCitation.value = undefined
+  sourceCitations.value = []
   runDetailOpen.value = false
   try {
     const conversationId = routeConversationId()
@@ -262,29 +266,50 @@ async function sendSuggestedQuestion(question: string): Promise<void> {
 }
 
 /**
- * 从回答引用定位到运行面板来源。
+ * 打开回答引用的文件分片弹窗。
  *
  * @param citation 引用
  * @param messageId 消息标识
+ * @param citations 同一文件的全部引用分片
  */
-async function selectRunCitation(citation: ChatCitation, messageId: string): Promise<void> {
-  const message = messages.value.find(item => item.id === messageId)
-  if (message) {
-    runner.restore(message)
-  }
-  sourceCitation.value = citation
-  runPanelOpen.value = true
-  await nextTick()
-  document.getElementById(citationElementId('run-panel', citation))
-    ?.scrollIntoView({ block: 'nearest' })
+function openCitationSource(
+  citation: ChatCitation,
+  _messageId: string,
+  citations: ChatCitation[],
+): void {
+  sourceCitations.value = citations.length ? citations : [citation]
+  runPanelOpen.value = false
+}
+
+/**
+ * 打开指定回答对应的运行详情。
+ *
+ * @param _messageId 消息标识
+ * @param runId 运行主键
+ */
+function openMessageRunDetail(_messageId: string, runId?: number): void {
+  selectedRunId.value = runId
+  runDetailOpen.value = true
+}
+
+/**
+ * 关闭运行详情并清理当前选中的运行。
+ */
+function closeRunDetail(): void {
+  runDetailOpen.value = false
+  selectedRunId.value = undefined
 }
 
 /**
  * 从运行面板引用定位回对应回答。
  *
  * @param citation 引用
+ * @param citations 同一文件的全部引用分片
  */
-async function selectMessageCitation(citation: ChatCitation): Promise<void> {
+async function selectMessageCitation(
+  citation: ChatCitation,
+  citations: ChatCitation[],
+): Promise<void> {
   const key = citationKey(citation)
   const matchingMessages = [...messages.value].reverse().filter(message =>
     message.citations.some(existing => citationKey(existing) === key))
@@ -293,7 +318,7 @@ async function selectMessageCitation(citation: ChatCitation): Promise<void> {
   if (!message) {
     return
   }
-  sourceCitation.value = citation
+  sourceCitations.value = citations.length ? citations : [citation]
   runPanelOpen.value = false
   await nextTick()
   document.getElementById(citationElementId(`message-${message.id}`, citation))
@@ -348,7 +373,8 @@ onBeforeUnmount(() => {
           empty-title="测试当前对话 Agent"
           :empty-description="openingMessage || '发送问题，查看真实回答、运行过程和引用。'"
           @retry="retryMessage"
-          @select-citation="selectRunCitation"
+          @open-run-detail="openMessageRunDetail"
+          @select-citation="openCitationSource"
         />
         <div
           v-if="!messages.length && suggestedQuestions.length"
@@ -380,18 +406,18 @@ onBeforeUnmount(() => {
         @select-citation="selectMessageCitation"
       />
       <CitationSourceDrawer
-        :citation="sourceCitation"
-        :open="Boolean(sourceCitation)"
-        @close="sourceCitation = undefined"
+        :citations="sourceCitations"
+        :open="sourceCitations.length > 0"
+        @close="sourceCitations = []"
       />
       <RunDetailDrawer
         :run="runner.run"
-        :run-id="runner.run.runId"
-        :endpoint="runner.run.runId
-          ? `/api/admin/v1/agent-runs/${runner.run.runId}`
+        :run-id="selectedRunId ?? runner.run.runId"
+        :endpoint="(selectedRunId ?? runner.run.runId)
+          ? `/api/admin/v1/agent-runs/${selectedRunId ?? runner.run.runId}`
           : undefined"
         :open="runDetailOpen"
-        @close="runDetailOpen = false"
+        @close="closeRunDetail"
       />
     </div>
 
