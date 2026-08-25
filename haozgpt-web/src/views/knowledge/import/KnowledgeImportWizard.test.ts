@@ -44,6 +44,9 @@ function batch(overrides: Record<string, unknown> = {}) {
     maxTokens: 500,
     overlapTokens: 50,
     delimiters: [],
+    parserType: 'LOCAL',
+    parserServiceConfigId: null,
+    parserFallbackPolicy: 'FAIL',
     previewGeneration: 0,
     expiresAt: '2026-08-20T12:00:00Z',
     createdAt: '2026-08-19T12:00:00Z',
@@ -213,6 +216,20 @@ describe('知识导入四步向导', () => {
           ],
         }])
       }
+      if (path === '/api/admin/v1/operations/external-services?serviceType=MINERU') {
+        return response(200, [{
+          id: 31,
+          name: 'MinerU 主配置',
+          serviceType: 'MINERU',
+          providerCode: 'GENERIC_HTTP',
+          baseUrl: 'https://mineru.example.com',
+          credentialMasked: 'tok***ret',
+          configSchemaVersion: 1,
+          config: { parsePath: '/parse' },
+          status: 'ENABLED',
+          testStatus: 'SUCCEEDED',
+        }])
+      }
       if (path.endsWith('/parameters') && options?.method === 'PUT') {
         currentBatch = batch({
           files,
@@ -223,6 +240,9 @@ describe('知识导入四步向导', () => {
           overlapTokens: 80,
           delimiters: ['。', '\n\n'],
           qaModelConfigId: 21,
+          parserType: 'MINERU',
+          parserServiceConfigId: 31,
+          parserFallbackPolicy: 'LOCAL',
           previewGeneration: 1,
         })
         return response(200, currentBatch)
@@ -247,6 +267,9 @@ describe('知识导入四步向导', () => {
     await wrapper.get('input[name="overlapTokens"]').setValue(80)
     await wrapper.get('textarea[name="delimiterText"]').setValue('。|\n\n')
     await wrapper.get('select[name="qaModelConfigId"]').setValue('21')
+    await wrapper.get('[data-testid="parser-type-mineru"]').setValue(true)
+    await wrapper.get('select[name="parserServiceConfigId"]').setValue('31')
+    await wrapper.get('select[name="parserFallbackPolicy"]').setValue('LOCAL')
     await wrapper.get('[data-testid="parameters-next-button"]').trigger('click')
     await flushPromises()
 
@@ -260,6 +283,9 @@ describe('知识导入四步向导', () => {
       overlapTokens: 80,
       delimiterText: '。|\n\n',
       qaModelConfigId: 21,
+      parserType: 'MINERU',
+      parserServiceConfigId: 31,
+      parserFallbackPolicy: 'LOCAL',
     })
     expect(fetchMock).toHaveBeenCalledWith(
       '/api/admin/v1/knowledge-import-batches/1/preview',
@@ -273,6 +299,9 @@ describe('知识导入四步向导', () => {
       status: 'READY',
       processingMode: 'QA',
       chunkStrategy: 'PARAGRAPH',
+      parserType: 'MINERU',
+      parserServiceConfigId: 31,
+      parserFallbackPolicy: 'LOCAL',
       previewGeneration: 2,
       files: [{
         id: 11,
@@ -334,10 +363,14 @@ describe('知识导入四步向导', () => {
     expect(wrapper.text()).toContain('使用 Docker Compose 启动。')
     expect(wrapper.text()).toContain('第 6 页')
     expect(wrapper.text()).toContain('分片 3')
+    expect(wrapper.text()).toContain('MinerU')
+    expect(wrapper.text()).toContain('失败时回退本地解析')
 
     await wrapper.get('[data-testid="preview-next-button"]').trigger('click')
     await flushPromises()
     expect(router.currentRoute.value.name).toBe('knowledge-import-confirm')
+    expect(wrapper.text()).toContain('MinerU')
+    expect(wrapper.text()).toContain('失败时回退本地解析')
 
     const confirmButton = wrapper.get('[data-testid="confirm-import-button"]')
     await Promise.all([confirmButton.trigger('click'), confirmButton.trigger('click')])

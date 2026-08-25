@@ -9,9 +9,10 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.haozgpt.module.agent.repository.PublicationRepository;
-import com.haozgpt.module.agent.repository.PublicationRepository.ApiTokenRecord;
+import com.haozgpt.module.agent.repository.ChannelRepository;
 import com.haozgpt.module.agent.repository.PublicationRepository.PublicationRecord;
 import com.haozgpt.module.agent.service.AgentExecutionSnapshot.ConversationExperience;
+import com.haozgpt.module.system.api.OpenApiKeyManagementApi;
 import com.haozgpt.operatelog.core.OperateLogRecorder;
 import com.haozgpt.web.error.HaozGptProblemException;
 import java.time.Instant;
@@ -35,6 +36,12 @@ class PublicationServiceTest {
     private PublicationRepository repository;
 
     @Mock
+    private ChannelRepository channelRepository;
+
+    @Mock
+    private OpenApiKeyManagementApi openApiKeyManagementApi;
+
+    @Mock
     private OperateLogRecorder operateLogRecorder;
 
     private final ObjectMapper objectMapper = new ObjectMapper();
@@ -49,6 +56,8 @@ class PublicationServiceTest {
         service = new PublicationService(
                 agentDraftService,
                 repository,
+                channelRepository,
+                openApiKeyManagementApi,
                 objectMapper,
                 operateLogRecorder);
     }
@@ -65,14 +74,14 @@ class PublicationServiceTest {
                         org.mockito.ArgumentMatchers.eq(3L),
                         org.mockito.ArgumentMatchers.eq(2L),
                         org.mockito.ArgumentMatchers.eq(4L),
-                        org.mockito.ArgumentMatchers.eq(1),
+                        org.mockito.ArgumentMatchers.eq(2),
                         anyString()))
                 .thenAnswer(invocation -> new PublicationRecord(
                         9L,
                         3L,
                         2L,
                         4L,
-                        1,
+                        2,
                         invocation.getArgument(4),
                         "PUBLISHED",
                         Instant.parse("2026-08-12T06:00:00Z")));
@@ -88,13 +97,16 @@ class PublicationServiceTest {
                 org.mockito.ArgumentMatchers.eq(3L),
                 org.mockito.ArgumentMatchers.eq(2L),
                 org.mockito.ArgumentMatchers.eq(4L),
-                org.mockito.ArgumentMatchers.eq(1),
+                org.mockito.ArgumentMatchers.eq(2),
                 snapshotCaptor.capture());
+        verify(channelRepository).ensureLegacyWebChannel(3L, "客服助手");
         assertThat(snapshotCaptor.getValue())
                 .contains("\"systemPrompt\":\"旧提示词\"")
                 .contains("\"skillPrompt\":\"技能提示词\"")
                 .contains("\"knowledgeBaseIds\":[11]")
-                .contains("\"toolIds\":[21]");
+                .contains("\"toolIds\":[21]")
+                .contains("\"temperature\":0.3")
+                .contains("\"contextMessageCount\":6");
     }
 
     /**
@@ -135,14 +147,14 @@ class PublicationServiceTest {
                         org.mockito.ArgumentMatchers.eq(3L),
                         org.mockito.ArgumentMatchers.eq(1L),
                         org.mockito.ArgumentMatchers.eq(5L),
-                        org.mockito.ArgumentMatchers.eq(1),
+                        org.mockito.ArgumentMatchers.eq(2),
                         anyString()))
                 .thenAnswer(invocation -> new PublicationRecord(
                         9L,
                         3L,
                         1L,
                         5L,
-                        1,
+                        2,
                         invocation.getArgument(4),
                         "PUBLISHED",
                         Instant.parse("2026-08-19T08:00:00Z")));
@@ -201,6 +213,38 @@ class PublicationServiceTest {
         assertThat(published.agentType()).isEqualTo("WORKFLOW");
         assertThat(published.draftVersion()).isEqualTo(4L);
         assertThat(published.suggestedQuestions()).isEmpty();
+
+        var legacyExecution = service.resolvePublishedRun(3L);
+        assertThat(legacyExecution.snapshot().generationConfiguration().temperature())
+                .isEqualByComparingTo("0.3");
+        assertThat(legacyExecution.snapshot().generationConfiguration().contextMessageCount())
+                .isEqualTo(6);
+        assertThat(legacyExecution.snapshot().routingConfiguration().enabled()).isFalse();
+        assertThat(legacyExecution.snapshot().routingConfiguration().fallbackPolicy())
+                .isEqualTo("KNOWLEDGE_FIRST");
+        assertThat(legacyExecution.snapshot().routingConfiguration().routes()).isEmpty();
+    }
+
+    /**
+     * 验证已经下线的固定发布版本不能被公开会话继续调用。
+     */
+    @Test
+    void rejectsOfflinePinnedPublication() {
+        when(repository.findPublication(3L, 2L))
+                .thenReturn(java.util.Optional.of(new PublicationRecord(
+                        9L,
+                        3L,
+                        2L,
+                        4L,
+                        2,
+                        objectMapper.writeValueAsString(snapshot("线上提示词", 4L)),
+                        "OFFLINE",
+                        Instant.parse("2026-08-20T08:00:00Z"))));
+
+        assertThatThrownBy(() -> service.resolvePublishedRun(3L, 2L))
+                .isInstanceOf(HaozGptProblemException.class)
+                .satisfies(error -> assertThat(((HaozGptProblemException) error).type())
+                        .isEqualTo("publication-offline"));
     }
 
     /**
@@ -229,68 +273,42 @@ class PublicationServiceTest {
     }
 
     /**
-     * 验证 API Token 明文只由创建结果返回，仓储只接收摘要。
+     * 验证旧 Agent Token 入口委托平台 Key 创建最小权限凭证。
      */
     @Test
-    void storesOnlyApiTokenDigestAndAuthorizesPublishedAgent() {
+    void delegatesAgentTokenCreationToPlatformKeyManagement() {
         PublicationRecord publication = publication(snapshot("线上提示词", 4L));
         when(repository.findCurrentPublication(3L)).thenReturn(java.util.Optional.of(publication));
-        when(repository.createApiToken(
-                        org.mockito.ArgumentMatchers.eq(3L),
-                        org.mockito.ArgumentMatchers.eq("默认密钥"),
-                        anyString(),
-                        anyString()))
-                .thenAnswer(invocation -> new ApiTokenRecord(
+        when(openApiKeyManagementApi.createAgentChatKey(3L, "默认密钥"))
+                .thenReturn(new OpenApiKeyManagementApi.CreatedAgentApiKey(
                         8L,
                         3L,
                         "默认密钥",
-                        invocation.getArgument(2),
-                        invocation.getArgument(3),
+                        "hzg_platform",
                         "ACTIVE",
                         Instant.parse("2026-08-12T06:00:00Z"),
-                        null));
+                        "hzg_platform_secret"));
 
         var created = service.createApiToken(3L, "默认密钥");
 
-        assertThat(created.token()).startsWith("hzg_");
-        ArgumentCaptor<String> digestCaptor = ArgumentCaptor.forClass(String.class);
-        verify(repository).createApiToken(
-                org.mockito.ArgumentMatchers.eq(3L),
-                org.mockito.ArgumentMatchers.eq("默认密钥"),
+        assertThat(created.token()).isEqualTo("hzg_platform_secret");
+        assertThat(created.prefix()).isEqualTo("hzg_platform");
+        verify(openApiKeyManagementApi).createAgentChatKey(3L, "默认密钥");
+        verify(repository, never()).createApiToken(
+                org.mockito.ArgumentMatchers.anyLong(),
                 anyString(),
-                digestCaptor.capture());
-        assertThat(digestCaptor.getValue())
-                .hasSize(64)
-                .doesNotContain(created.token());
-
-        when(repository.findActiveTokenByDigest(digestCaptor.getValue()))
-                .thenReturn(java.util.Optional.of(new ApiTokenRecord(
-                        8L,
-                        3L,
-                        "默认密钥",
-                        created.prefix(),
-                        digestCaptor.getValue(),
-                        "ACTIVE",
-                        Instant.parse("2026-08-12T06:00:00Z"),
-                        null)));
-
-        assertThat(service.authorizePublishedRun(3L, "Bearer " + created.token()))
-                .extracting(execution -> execution.snapshot().systemPrompt())
-                .isEqualTo("线上提示词");
+                anyString(),
+                anyString());
     }
 
     /**
-     * 验证撤销或未知 Token 会立即拒绝开放调用。
+     * 验证旧撤销入口委托平台 Key 同步兼容状态。
      */
     @Test
-    void rejectsRevokedApiToken() {
-        when(repository.findActiveTokenByDigest(anyString()))
-                .thenReturn(java.util.Optional.empty());
+    void delegatesAgentTokenRevocationToPlatformKeyManagement() {
+        service.revokeApiToken(3L, 8L);
 
-        assertThatThrownBy(() -> service.authorizePublishedRun(3L, "Bearer hzg_revoked"))
-                .isInstanceOf(HaozGptProblemException.class)
-                .satisfies(error -> assertThat(((HaozGptProblemException) error).type())
-                        .isEqualTo("api-token-invalid"));
+        verify(openApiKeyManagementApi).revokeAgentChatKey(3L, 8L);
     }
 
     /**

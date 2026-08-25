@@ -76,6 +76,31 @@ public class KnowledgeRepository {
     }
 
     /**
+     * 查询当前仍有效的正式文档对象引用。
+     *
+     * @return 正式文档对象引用
+     */
+    public List<DocumentStorageReference> findStorageReferences() {
+        return jdbcClient.sql(
+                        """
+                        SELECT id, storage_type, bucket, object_key, content_size
+                        FROM knowledge_document
+                        WHERE processing_status <> 'DELETED'
+                          AND storage_type = 'MINIO'
+                          AND BTRIM(bucket) <> ''
+                          AND BTRIM(object_key) <> ''
+                        ORDER BY id
+                        """)
+                .query((resultSet, rowNumber) -> new DocumentStorageReference(
+                        resultSet.getLong("id"),
+                        resultSet.getString("storage_type"),
+                        resultSet.getString("bucket"),
+                        resultSet.getString("object_key"),
+                        resultSet.getObject("content_size", Long.class)))
+                .list();
+    }
+
+    /**
      * 查询给定主键中仍处于可用状态的知识库。
      *
      * @param knowledgeBaseIds 待检查知识库主键
@@ -339,6 +364,14 @@ public class KnowledgeRepository {
                                document.chunk_strategy,
                                document.qa_pair_count,
                                document.updated_at,
+                               document.parser_type,
+                               document.parser_service_config_id,
+                               COALESCE(
+                                   import_batch.parser_fallback_policy,
+                                   'FAIL'
+                               ) AS parser_fallback_policy,
+                               document.parser_config_snapshot::text,
+                               document.parser_fallback_applied,
                                COALESCE((
                                    SELECT job.attempt_count
                                    FROM knowledge_job job
@@ -361,6 +394,8 @@ public class KnowledgeRepository {
                                          document.active_index_version
                                ) AS chunk_count
                         FROM knowledge_document document
+                        LEFT JOIN knowledge_import_batch import_batch
+                          ON import_batch.id = document.import_batch_id
                         WHERE document.knowledge_base_id = :knowledgeBaseId
                           AND document.processing_status <> 'DELETED'
                         ORDER BY document.id DESC
@@ -568,6 +603,14 @@ public class KnowledgeRepository {
                                document.chunk_strategy,
                                document.qa_pair_count,
                                document.updated_at,
+                               document.parser_type,
+                               document.parser_service_config_id,
+                               COALESCE(
+                                   import_batch.parser_fallback_policy,
+                                   'FAIL'
+                               ) AS parser_fallback_policy,
+                               document.parser_config_snapshot::text,
+                               document.parser_fallback_applied,
                                COALESCE((
                                    SELECT job.attempt_count
                                    FROM knowledge_job job
@@ -590,12 +633,162 @@ public class KnowledgeRepository {
                                          document.active_index_version
                                ) AS chunk_count
                         FROM knowledge_document document
+                        LEFT JOIN knowledge_import_batch import_batch
+                          ON import_batch.id = document.import_batch_id
                         WHERE document.id = :documentId
                         """)
                 .param("documentId", documentId)
                 .query(this::mapDocument)
                 .optional()
                 .orElseThrow(() -> new IllegalArgumentException("知识文档不存在"));
+    }
+
+    /**
+     * 查询开放 API 使用的一条知识处理任务。
+     *
+     * @param jobId 任务主键
+     * @return 任务记录
+     */
+    public Optional<OpenKnowledgeJobRecord> findOpenKnowledgeJob(long jobId) {
+        return jdbcClient.sql(
+                        """
+                        SELECT job.id,
+                               document.knowledge_base_id,
+                               job.document_id,
+                               job.job_type,
+                               job.status,
+                               job.stage,
+                               job.attempt_count,
+                               job.error_summary,
+                               job.updated_at
+                        FROM knowledge_job job
+                        JOIN knowledge_document document
+                          ON document.id = job.document_id
+                        WHERE job.id = :jobId
+                        """)
+                .param("jobId", jobId)
+                .query((resultSet, rowNumber) -> new OpenKnowledgeJobRecord(
+                        resultSet.getLong("id"),
+                        resultSet.getLong("knowledge_base_id"),
+                        resultSet.getLong("document_id"),
+                        resultSet.getString("job_type"),
+                        resultSet.getString("status"),
+                        resultSet.getString("stage"),
+                        resultSet.getInt("attempt_count"),
+                        resultSet.getString("error_summary"),
+                        resultSet.getObject("updated_at", OffsetDateTime.class)
+                                .toInstant()))
+                .optional();
+    }
+
+    /**
+     * 查询文档当前活动版本的分片。
+     *
+     * @param documentId 文档主键
+     * @return 活动分片
+     */
+    public List<ActiveChunkRecord> findActiveChunks(long documentId) {
+        return jdbcClient.sql(
+                        """
+                        SELECT chunk.id,
+                               chunk.document_id,
+                               chunk.index_version,
+                               chunk.position,
+                               chunk.heading_path,
+                               chunk.page_number,
+                               chunk.content,
+                               chunk.token_count
+                        FROM knowledge_chunk chunk
+                        JOIN knowledge_document document
+                          ON document.id = chunk.document_id
+                         AND document.active_index_version = chunk.index_version
+                        WHERE chunk.document_id = :documentId
+                        ORDER BY chunk.position, chunk.id
+                        """)
+                .param("documentId", documentId)
+                .query((resultSet, rowNumber) -> new ActiveChunkRecord(
+                        resultSet.getLong("id"),
+                        resultSet.getLong("document_id"),
+                        resultSet.getLong("index_version"),
+                        resultSet.getInt("position"),
+                        resultSet.getString("heading_path"),
+                        resultSet.getObject("page_number", Integer.class),
+                        resultSet.getString("content"),
+                        resultSet.getInt("token_count")))
+                .list();
+    }
+
+    /**
+     * 查询文档活动版本的向量记录主键。
+     *
+     * @param documentId 文档主键
+     * @return 向量记录主键
+     */
+    public List<Long> findActiveDocumentVectorRecordIds(long documentId) {
+        return jdbcClient.sql(
+                        """
+                        SELECT chunk_index.id
+                        FROM knowledge_chunk_index chunk_index
+                        JOIN knowledge_chunk chunk
+                          ON chunk.id = chunk_index.chunk_id
+                        JOIN knowledge_document document
+                          ON document.id = chunk.document_id
+                         AND document.active_index_version = chunk.index_version
+                        WHERE document.id = :documentId
+                        ORDER BY chunk_index.id
+                        """)
+                .param("documentId", documentId)
+                .query(Long.class)
+                .list();
+    }
+
+    /**
+     * 查询文档活动版本需要写入向量存储的索引文本。
+     *
+     * @param documentId 文档主键
+     * @return 索引输入
+     */
+    public List<ActiveChunkIndexInput> findActiveChunkIndexInputs(long documentId) {
+        return jdbcClient.sql(
+                        """
+                        SELECT chunk_index.id,
+                               chunk_index.index_text,
+                               chunk_index.embedding_model_config_id,
+                               chunk_index.index_version
+                        FROM knowledge_chunk_index chunk_index
+                        JOIN knowledge_chunk chunk
+                          ON chunk.id = chunk_index.chunk_id
+                        JOIN knowledge_document document
+                          ON document.id = chunk.document_id
+                         AND document.active_index_version = chunk.index_version
+                        WHERE document.id = :documentId
+                        ORDER BY chunk_index.id
+                        """)
+                .param("documentId", documentId)
+                .query((resultSet, rowNumber) -> new ActiveChunkIndexInput(
+                        resultSet.getLong("id"),
+                        resultSet.getString("index_text"),
+                        resultSet.getLong("embedding_model_config_id"),
+                        resultSet.getLong("index_version")))
+                .list();
+    }
+
+    /**
+     * 删除文档当前活动版本的全部分片和检索索引。
+     *
+     * @param documentId 文档主键
+     */
+    public void deleteActiveChunks(long documentId) {
+        jdbcClient.sql(
+                        """
+                        DELETE FROM knowledge_chunk chunk
+                        USING knowledge_document document
+                        WHERE chunk.document_id = document.id
+                          AND chunk.index_version = document.active_index_version
+                          AND document.id = :documentId
+                        """)
+                .param("documentId", documentId)
+                .update();
     }
 
     /**
@@ -622,6 +815,34 @@ public class KnowledgeRepository {
             String status) {
         lockOwnedJob(job);
         updateDocumentStatusUnchecked(documentId, status);
+    }
+
+    /**
+     * 校验任务领取权后记录 MinerU 已回退本地解析。
+     *
+     * @param job 当前任务租约
+     * @param documentId 文档主键
+     */
+    @Transactional
+    public void markParserFallbackApplied(
+            KnowledgeJob job,
+            long documentId) {
+        lockOwnedJob(job);
+        int updated = jdbcClient.sql(
+                        """
+                        UPDATE knowledge_document
+                        SET parser_fallback_applied = TRUE,
+                            updated_at = CURRENT_TIMESTAMP
+                        WHERE id = :documentId
+                          AND id = :jobDocumentId
+                          AND parser_type = 'MINERU'
+                        """)
+                .param("documentId", documentId)
+                .param("jobDocumentId", job.documentId())
+                .update();
+        if (updated != 1) {
+            throw new IllegalStateException("文档解析器回退状态已失效");
+        }
     }
 
     /**
@@ -1269,7 +1490,12 @@ public class KnowledgeRepository {
                 resultSet.getInt("qa_pair_count"),
                 resultSet.getInt("chunk_count"),
                 resultSet.getObject("updated_at", OffsetDateTime.class).toInstant(),
-                resultSet.getInt("attempt_count"));
+                resultSet.getInt("attempt_count"),
+                resultSet.getString("parser_type"),
+                resultSet.getObject("parser_service_config_id", Long.class),
+                resultSet.getString("parser_fallback_policy"),
+                resultSet.getString("parser_config_snapshot"),
+                resultSet.getBoolean("parser_fallback_applied"));
     }
 
     public record KnowledgeBaseRecord(
@@ -1303,7 +1529,82 @@ public class KnowledgeRepository {
             int qaPairCount,
             int chunkCount,
             Instant updatedAt,
-            int attemptCount) {
+            int attemptCount,
+            String parserType,
+            Long parserServiceConfigId,
+            String parserFallbackPolicy,
+            String parserConfigSnapshot,
+            boolean parserFallbackApplied) {
+
+        /**
+         * 为不包含解析器字段的旧完整调用方保留兼容构造方式。
+         *
+         * @param id 文档主键
+         * @param knowledgeBaseId 知识库主键
+         * @param fileName 文件名
+         * @param storageType 存储类型
+         * @param bucket 存储桶
+         * @param objectKey 对象键
+         * @param contentType 内容类型
+         * @param contentSize 内容大小
+         * @param contentHash 内容哈希
+         * @param processingStatus 处理状态
+         * @param failedStage 失败阶段
+         * @param errorSummary 错误摘要
+         * @param activeIndexVersion 活动索引版本
+         * @param processingMode 处理方式
+         * @param chunkStrategy 分块策略
+         * @param qaPairCount 问答对数量
+         * @param chunkCount 分片数量
+         * @param updatedAt 更新时间
+         * @param attemptCount 已尝试次数
+         */
+        public DocumentRecord(
+                long id,
+                long knowledgeBaseId,
+                String fileName,
+                String storageType,
+                String bucket,
+                String objectKey,
+                String contentType,
+                long contentSize,
+                String contentHash,
+                String processingStatus,
+                String failedStage,
+                String errorSummary,
+                Long activeIndexVersion,
+                String processingMode,
+                String chunkStrategy,
+                int qaPairCount,
+                int chunkCount,
+                Instant updatedAt,
+                int attemptCount) {
+            this(
+                    id,
+                    knowledgeBaseId,
+                    fileName,
+                    storageType,
+                    bucket,
+                    objectKey,
+                    contentType,
+                    contentSize,
+                    contentHash,
+                    processingStatus,
+                    failedStage,
+                    errorSummary,
+                    activeIndexVersion,
+                    processingMode,
+                    chunkStrategy,
+                    qaPairCount,
+                    chunkCount,
+                    updatedAt,
+                    attemptCount,
+                    "LOCAL",
+                    null,
+                    "FAIL",
+                    "{}",
+                    false);
+        }
 
         /**
          * 为仍使用旧展示字段的调用方保留兼容构造方式。
@@ -1361,7 +1662,12 @@ public class KnowledgeRepository {
                     0,
                     chunkCount,
                     updatedAt,
-                    attemptCount);
+                    attemptCount,
+                    "LOCAL",
+                    null,
+                    "FAIL",
+                    "{}",
+                    false);
         }
 
         /**
@@ -1414,7 +1720,50 @@ public class KnowledgeRepository {
                     0,
                     0,
                     null,
-                    0);
+                    0,
+                    "LOCAL",
+                    null,
+                    "FAIL",
+                    "{}",
+                    false);
         }
+    }
+
+    public record OpenKnowledgeJobRecord(
+            long id,
+            long knowledgeBaseId,
+            long documentId,
+            String jobType,
+            String status,
+            String stage,
+            int attemptCount,
+            String errorSummary,
+            Instant updatedAt) {
+    }
+
+    public record ActiveChunkRecord(
+            long id,
+            long documentId,
+            long indexVersion,
+            int position,
+            String headingPath,
+            Integer pageNumber,
+            String content,
+            int tokenCount) {
+    }
+
+    public record ActiveChunkIndexInput(
+            long recordId,
+            String text,
+            long modelConfigId,
+            long indexVersion) {
+    }
+
+    public record DocumentStorageReference(
+            long documentId,
+            String storageType,
+            String bucket,
+            String objectKey,
+            Long contentSize) {
     }
 }

@@ -3,8 +3,11 @@ package com.haozgpt.module.knowledge.service;
 import com.haozgpt.module.knowledge.document.Cl100kTokenCounter;
 import com.haozgpt.module.knowledge.document.DocumentChunk;
 import com.haozgpt.module.knowledge.document.DocumentChunkingService;
+import com.haozgpt.module.knowledge.document.DocumentParserAdapter.DocumentSource;
+import com.haozgpt.module.knowledge.document.DocumentParserRouter;
+import com.haozgpt.module.knowledge.document.DocumentParserRouter.DocumentParseResult;
+import com.haozgpt.module.knowledge.document.DocumentParserRouter.ParserSelection;
 import com.haozgpt.module.knowledge.document.DocumentParsingException;
-import com.haozgpt.module.knowledge.document.DocumentTextExtractor;
 import com.haozgpt.module.knowledge.document.ParsedDocument;
 import com.haozgpt.module.knowledge.repository.KnowledgeImportJobRepository;
 import com.haozgpt.module.knowledge.repository.KnowledgeImportJobRepository.ImportJob;
@@ -14,8 +17,6 @@ import com.haozgpt.module.knowledge.repository.KnowledgeImportRepository.ImportF
 import com.haozgpt.module.knowledge.repository.KnowledgeImportRepository.PreviewItemDraft;
 import com.haozgpt.storage.core.exception.ObjectStorageException;
 import com.haozgpt.storage.core.port.ObjectStorage;
-import java.io.IOException;
-import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CancellationException;
@@ -34,7 +35,7 @@ public class KnowledgePreviewProcessor {
     private final KnowledgeImportRepository importRepository;
     private final KnowledgeImportJobRepository jobRepository;
     private final ObjectStorage objectStorage;
-    private final DocumentTextExtractor textExtractor;
+    private final DocumentParserRouter parserRouter;
     private final DocumentChunkingService chunkingService;
     private final KnowledgeQaExtractor qaExtractor;
     private final Cl100kTokenCounter tokenCounter;
@@ -46,7 +47,7 @@ public class KnowledgePreviewProcessor {
      * @param importRepository 导入仓储
      * @param jobRepository 导入任务仓储
      * @param objectStorage 对象存储端口
-     * @param textExtractor 文档解析器
+     * @param parserRouter 文档解析路由器
      * @param chunkingService 分片服务
      * @param qaExtractor 问答对提取器
      * @param tokenCounter Token 计数器
@@ -56,7 +57,7 @@ public class KnowledgePreviewProcessor {
             KnowledgeImportRepository importRepository,
             KnowledgeImportJobRepository jobRepository,
             ObjectStorage objectStorage,
-            DocumentTextExtractor textExtractor,
+            DocumentParserRouter parserRouter,
             DocumentChunkingService chunkingService,
             KnowledgeQaExtractor qaExtractor,
             Cl100kTokenCounter tokenCounter,
@@ -64,7 +65,7 @@ public class KnowledgePreviewProcessor {
         this.importRepository = importRepository;
         this.jobRepository = jobRepository;
         this.objectStorage = objectStorage;
-        this.textExtractor = textExtractor;
+        this.parserRouter = parserRouter;
         this.chunkingService = chunkingService;
         this.qaExtractor = qaExtractor;
         this.tokenCounter = tokenCounter;
@@ -103,14 +104,21 @@ public class KnowledgePreviewProcessor {
 
             stage = "PARSING";
             jobRepository.updateStage(job, stage);
-            ParsedDocument document;
-            try (InputStream inputStream =
-                    objectStorage.open(file.bucket(), file.objectKey())) {
-                document = textExtractor.extract(
-                        file.fileName(),
-                        file.contentType(),
-                        inputStream);
-            }
+            DocumentParseResult parseResult = parserRouter.parse(
+                    new DocumentSource(
+                            file.fileName(),
+                            file.contentType(),
+                            file.contentSize(),
+                            () -> objectStorage.open(
+                                    file.bucket(),
+                                    file.objectKey())),
+                    ParserSelection.fromSnapshot(
+                            objectMapper,
+                            batch.parserType(),
+                            batch.parserServiceConfigId(),
+                            batch.parserFallbackPolicy(),
+                            batch.parserConfigSnapshot()));
+            ParsedDocument document = parseResult.document();
             if (document.isEmpty()) {
                 throw new DocumentParsingException(
                         new IllegalArgumentException("document has no extractable text"));
@@ -162,7 +170,7 @@ public class KnowledgePreviewProcessor {
             return;
         } catch (DocumentParsingException exception) {
             fail(job, "PARSING", "文档内容无法解析", leaseOwned);
-        } catch (ObjectStorageException | IOException exception) {
+        } catch (ObjectStorageException exception) {
             fail(job, "PARSING", "暂存文件暂时无法读取", leaseOwned);
         } catch (RuntimeException exception) {
             fail(job, stage, safeSummary(stage), leaseOwned);

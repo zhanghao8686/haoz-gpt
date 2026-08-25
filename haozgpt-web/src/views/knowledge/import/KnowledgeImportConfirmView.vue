@@ -66,6 +66,21 @@ function chunkStrategyLabel(current: KnowledgeImportBatch): string {
 }
 
 /**
+ * 返回固定解析器和失败策略名称。
+ *
+ * @param current 当前批次
+ * @return 解析器摘要
+ */
+function parserLabel(current: KnowledgeImportBatch): string {
+  if (current.parserType !== 'MINERU') {
+    return '本地解析'
+  }
+  return current.parserFallbackPolicy === 'LOCAL'
+    ? 'MinerU · 失败时回退本地解析'
+    : 'MinerU · 失败时终止处理'
+}
+
+/**
  * 读取或生成当前批次的稳定确认幂等键。
  *
  * @param batchId 批次主键
@@ -157,6 +172,10 @@ async function backToPreview(): Promise<void> {
         <div>
           <dt>分块策略</dt>
           <dd>{{ chunkStrategyLabel(batch) }}</dd>
+        </div>
+        <div>
+          <dt>文档解析器</dt>
+          <dd>{{ parserLabel(batch) }}</dd>
         </div>
         <div>
           <dt>分块参数</dt>

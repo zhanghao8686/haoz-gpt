@@ -57,20 +57,24 @@ public class ToolSkillRepository {
         return jdbcClient.sql(
                         """
                         INSERT INTO agent_tool (
-                            name, description, tool_type, http_method, url_template,
+                            name, description, tool_type, builtin_code, business_api_code,
+                            http_method, url_template,
                             allowed_hosts, request_headers, parameter_schema,
                             request_body_template, response_json_pointer,
                             connect_timeout_ms, read_timeout_ms,
                             max_response_bytes, max_output_bytes,
-                            credential_header, encrypted_credential, status
+                            credential_header, encrypted_credential, config_json,
+                            risk_level, default_confirmation_policy, status
                         )
                         VALUES (
-                            :name, :description, :toolType, :method, :urlTemplate,
+                            :name, :description, :toolType, :builtinCode, :businessApiCode,
+                            :method, :urlTemplate,
                             CAST(:allowedHosts AS JSONB), CAST(:requestHeaders AS JSONB),
                             CAST(:parameterSchema AS JSONB), CAST(:requestBodyTemplate AS JSONB),
                             :responseJsonPointer, :connectTimeoutMs, :readTimeoutMs,
                             :maxResponseBytes, :maxOutputBytes,
-                            :credentialHeader, :encryptedCredential, :status
+                            :credentialHeader, :encryptedCredential, CAST(:configJson AS JSONB),
+                            :riskLevel, :defaultConfirmationPolicy, :status
                         )
                         RETURNING id
                         """)
@@ -93,6 +97,9 @@ public class ToolSkillRepository {
                         UPDATE agent_tool
                         SET name = :name,
                             description = :description,
+                            tool_type = :toolType,
+                            builtin_code = :builtinCode,
+                            business_api_code = :businessApiCode,
                             http_method = :method,
                             url_template = :urlTemplate,
                             allowed_hosts = CAST(:allowedHosts AS JSONB),
@@ -106,6 +113,9 @@ public class ToolSkillRepository {
                             max_output_bytes = :maxOutputBytes,
                             credential_header = :credentialHeader,
                             encrypted_credential = :encryptedCredential,
+                            config_json = CAST(:configJson AS JSONB),
+                            risk_level = :riskLevel,
+                            default_confirmation_policy = :defaultConfirmationPolicy,
                             status = :status,
                             updated_at = CURRENT_TIMESTAMP
                         WHERE id = :id
@@ -300,7 +310,7 @@ public class ToolSkillRepository {
      */
     public void replaceAgentBindings(
             long agentId,
-            Set<Long> toolIds,
+            List<AgentToolBindingRecord> toolBindings,
             Set<Long> skillIds) {
         jdbcClient.sql("DELETE FROM agent_draft_tool WHERE agent_id = :agentId")
                 .param("agentId", agentId)
@@ -308,14 +318,20 @@ public class ToolSkillRepository {
         jdbcClient.sql("DELETE FROM agent_draft_skill WHERE agent_id = :agentId")
                 .param("agentId", agentId)
                 .update();
-        for (Long toolId : toolIds) {
+        for (AgentToolBindingRecord binding : toolBindings) {
             jdbcClient.sql(
                             """
-                            INSERT INTO agent_draft_tool (agent_id, tool_id)
-                            VALUES (:agentId, :toolId)
+                            INSERT INTO agent_draft_tool (
+                                agent_id, tool_id, confirmation_policy, tool_order
+                            )
+                            VALUES (
+                                :agentId, :toolId, :confirmationPolicy, :toolOrder
+                            )
                             """)
                     .param("agentId", agentId)
-                    .param("toolId", toolId)
+                    .param("toolId", binding.toolId())
+                    .param("confirmationPolicy", binding.confirmationPolicy())
+                    .param("toolOrder", binding.toolOrder())
                     .update();
         }
         for (Long skillId : skillIds) {
@@ -337,7 +353,31 @@ public class ToolSkillRepository {
      * @return 工具主键
      */
     public Set<Long> findAgentToolIds(long agentId) {
-        return findBindingIds("agent_draft_tool", "tool_id", agentId);
+        return findAgentToolBindings(agentId).stream()
+                .map(AgentToolBindingRecord::toolId)
+                .collect(Collectors.toUnmodifiableSet());
+    }
+
+    /**
+     * 按声明顺序查询 Agent 草稿绑定的工具和确认策略。
+     *
+     * @param agentId Agent 主键
+     * @return 工具绑定
+     */
+    public List<AgentToolBindingRecord> findAgentToolBindings(long agentId) {
+        return jdbcClient.sql(
+                        """
+                        SELECT tool_id, confirmation_policy, tool_order
+                        FROM agent_draft_tool
+                        WHERE agent_id = :agentId
+                        ORDER BY tool_order, tool_id
+                        """)
+                .param("agentId", agentId)
+                .query((resultSet, rowNumber) -> new AgentToolBindingRecord(
+                        resultSet.getLong("tool_id"),
+                        resultSet.getString("confirmation_policy"),
+                        resultSet.getInt("tool_order")))
+                .list();
     }
 
     /**
@@ -396,12 +436,14 @@ public class ToolSkillRepository {
      */
     private String toolSelect() {
         return """
-                SELECT id, name, description, tool_type, http_method, url_template,
+                SELECT id, name, description, tool_type, builtin_code, business_api_code,
+                       http_method, url_template,
                        allowed_hosts::text, request_headers::text,
                        parameter_schema::text, request_body_template::text,
                        response_json_pointer, connect_timeout_ms, read_timeout_ms,
                        max_response_bytes, max_output_bytes,
-                       credential_header, encrypted_credential, status
+                       credential_header, encrypted_credential, config_json::text,
+                       risk_level, default_confirmation_policy, status
                 FROM agent_tool
                 """;
     }
@@ -417,6 +459,8 @@ public class ToolSkillRepository {
         parameters.put("name", tool.name());
         parameters.put("description", tool.description());
         parameters.put("toolType", tool.toolType());
+        parameters.put("builtinCode", tool.builtinCode());
+        parameters.put("businessApiCode", tool.businessApiCode());
         parameters.put("method", tool.method());
         parameters.put("urlTemplate", tool.urlTemplate());
         parameters.put("allowedHosts", tool.allowedHosts());
@@ -430,6 +474,9 @@ public class ToolSkillRepository {
         parameters.put("maxOutputBytes", tool.maxOutputBytes());
         parameters.put("credentialHeader", tool.credentialHeader());
         parameters.put("encryptedCredential", tool.encryptedCredential());
+        parameters.put("configJson", tool.configJson());
+        parameters.put("riskLevel", tool.riskLevel());
+        parameters.put("defaultConfirmationPolicy", tool.defaultConfirmationPolicy());
         parameters.put("status", tool.status());
         return parameters;
     }
@@ -448,6 +495,8 @@ public class ToolSkillRepository {
                 resultSet.getString("name"),
                 resultSet.getString("description"),
                 resultSet.getString("tool_type"),
+                resultSet.getString("builtin_code"),
+                resultSet.getString("business_api_code"),
                 resultSet.getString("http_method"),
                 resultSet.getString("url_template"),
                 resultSet.getString("allowed_hosts"),
@@ -461,6 +510,9 @@ public class ToolSkillRepository {
                 resultSet.getInt("max_output_bytes"),
                 resultSet.getString("credential_header"),
                 resultSet.getString("encrypted_credential"),
+                resultSet.getString("config_json"),
+                resultSet.getString("risk_level"),
+                resultSet.getString("default_confirmation_policy"),
                 resultSet.getString("status"));
     }
 
@@ -487,6 +539,8 @@ public class ToolSkillRepository {
             String name,
             String description,
             String toolType,
+            String builtinCode,
+            String businessApiCode,
             String method,
             String urlTemplate,
             String allowedHosts,
@@ -500,7 +554,64 @@ public class ToolSkillRepository {
             int maxOutputBytes,
             String credentialHeader,
             String encryptedCredential,
+            String configJson,
+            String riskLevel,
+            String defaultConfirmationPolicy,
             String status) {
+
+        /**
+         * 兼容旧版 HTTP 工具记录构造方式。
+         */
+        public ToolRecord(
+                Long id,
+                String name,
+                String description,
+                String toolType,
+                String method,
+                String urlTemplate,
+                String allowedHosts,
+                String requestHeaders,
+                String parameterSchema,
+                String requestBodyTemplate,
+                String responseJsonPointer,
+                int connectTimeoutMs,
+                int readTimeoutMs,
+                int maxResponseBytes,
+                int maxOutputBytes,
+                String credentialHeader,
+                String encryptedCredential,
+                String status) {
+            this(
+                    id,
+                    name,
+                    description,
+                    toolType,
+                    null,
+                    null,
+                    method,
+                    urlTemplate,
+                    allowedHosts,
+                    requestHeaders,
+                    parameterSchema,
+                    requestBodyTemplate,
+                    responseJsonPointer,
+                    connectTimeoutMs,
+                    readTimeoutMs,
+                    maxResponseBytes,
+                    maxOutputBytes,
+                    credentialHeader,
+                    encryptedCredential,
+                    "{}",
+                    "LOW",
+                    "NONE",
+                    status);
+        }
+    }
+
+    public record AgentToolBindingRecord(
+            long toolId,
+            String confirmationPolicy,
+            int toolOrder) {
     }
 
     public record SkillRecord(

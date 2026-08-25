@@ -28,13 +28,27 @@ HAOZGPT_COOKIE_SECURE=true
 
 ## 数据保留
 
-`haozgpt-postgres-data` 保存业务数据，`haozgpt-minio-data` 保存原始文档。普通停止或删除并重建容器都不会删除卷：
+`haozgpt-postgres-data` 保存业务数据，`haozgpt-minio-data` 保存原始文档和冷存储归档。普通停止或删除并重建容器都不会删除卷：
 
 ```bash
 docker compose down
 ```
 
-升级前至少备份 PostgreSQL 和 MinIO 数据。只备份数据库不足以恢复知识库原始文档。
+升级前至少备份 PostgreSQL、知识 Bucket 和归档 Bucket。只备份数据库不足以恢复知识库原始文档和已清理的历史数据。
+
+## 归档与恢复
+
+Compose 会幂等创建 `HAOZGPT_STORAGE_BUCKET` 和 `HAOZGPT_ARCHIVE_BUCKET`，默认分别为 `haozgpt-knowledge` 与 `haozgpt-archive`。归档 Worker 默认关闭；完成策略预览、隔离数据演练、数据库和归档 Bucket 备份后，再设置：
+
+```dotenv
+HAOZGPT_ARCHIVE_WORKER_ENABLED=true
+```
+
+归档执行先写入对象和版本化清单，再重新读取并校验哈希与大小，只有校验成功才清理热数据。启用的定时策略按 UTC Cron 执行，使用策略更新时间原子领取，避免多实例重复调度；同一策略已有活动导出批次时不会重入。
+
+导出任务在进入清理阶段前取消会把批次回退为可重新执行的预览状态；清理阶段和恢复阶段不可取消。任务耗尽重试时批次转为失败，但保留已经验证的清单用于修复性恢复。Worker 丢失数据库租约后不得继续清理、恢复或更新任务状态。
+
+恢复前先在“账号 → 归档恢复”检查清单并选择整批或部分资源。系统会先恢复所选资源依赖的父记录，只读取选择闭包中的归档对象；未选择对象损坏不会阻断健康对象恢复。目标主键存在但内容不同时停止且不覆盖。仍被归档子记录引用的会话、Webhook 订阅等父资源不能删除。回滚应用镜像不能撤销已经完成的热数据清理，回滚边界是保留数据库备份和对应归档对象，再通过当前兼容版本执行恢复。
 
 ## 升级
 
@@ -58,7 +72,7 @@ curl --fail http://localhost:8081/actuator/health/readiness
 docker compose ps
 ```
 
-`readiness` 包含数据库检查；MinIO 的状态由 Compose 独立检查。Bucket 初始化可幂等重跑：
+`readiness` 包含数据库检查；MinIO 的状态由 Compose 独立检查。知识和归档 Bucket 初始化可幂等重跑：
 
 ```bash
 docker compose run --rm minio-init

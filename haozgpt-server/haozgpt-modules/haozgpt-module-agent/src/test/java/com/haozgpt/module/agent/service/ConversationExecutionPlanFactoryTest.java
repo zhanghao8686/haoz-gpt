@@ -3,6 +3,7 @@ package com.haozgpt.module.agent.service;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.haozgpt.module.agent.service.ConversationAgentDraftService.ConversationAgentDraftView;
+import com.haozgpt.module.agent.service.ConversationAgentDraftService.KnowledgeBindingView;
 import com.haozgpt.module.agent.workflow.WorkflowValidator;
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
@@ -59,6 +60,14 @@ class ConversationExecutionPlanFactoryTest {
         assertThat(knowledge.path("citationTokenBudget").asInt()).isEqualTo(1800);
         assertThat(knowledge.path("rerankModelConfigId").asLong()).isEqualTo(9L);
         assertThat(knowledge.path("queryOptimization").asBoolean()).isTrue();
+        assertThat(knowledge.path("topK").asInt()).isEqualTo(6);
+        assertThat(knowledge.path("sortStrategy").asString())
+                .isEqualTo("PRIORITY_WEIGHTED");
+        assertThat(knowledge.path("knowledgeBindings")).hasSize(2);
+        assertThat(knowledge.path("knowledgeBindings").get(1).path("priority").asInt())
+                .isEqualTo(10);
+        JsonNode llm = findNode(workflow, "conversation-llm").path("config");
+        assertThat(llm.path("temperature").decimalValue()).isEqualByComparingTo("0.700");
     }
 
     /**
@@ -74,6 +83,10 @@ class ConversationExecutionPlanFactoryTest {
                 "客服助手",
                 "回答产品问题",
                 "DRAFT",
+                true,
+                null,
+                null,
+                null,
                 7L,
                 "只根据可靠资料回答",
                 2L,
@@ -85,6 +98,17 @@ class ConversationExecutionPlanFactoryTest {
                 1800,
                 9L,
                 true,
+                new BigDecimal("0.700"),
+                12,
+                6,
+                "PRIORITY_WEIGHTED",
+                List.of(
+                        new KnowledgeBindingView(
+                                11L, true, new BigDecimal("1.0000"), 0,
+                                objectMapper.readTree("{\"schemaVersion\":1}")),
+                        new KnowledgeBindingView(
+                                12L, true, new BigDecimal("2.0000"), 10,
+                                objectMapper.readTree("{\"schemaVersion\":1}"))),
                 OffsetDateTime.parse("2026-08-19T08:00:00Z"));
     }
 

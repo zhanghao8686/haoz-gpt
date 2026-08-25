@@ -17,7 +17,10 @@ required_paths=(
   "haozgpt-web/playwright.config.ts"
   "haozgpt-web/tests/e2e/platform-foundation.spec.ts"
   "haozgpt-web/tests/e2e/platform-foundation.compose.spec.ts"
+  "haozgpt-web/tests/e2e/agent-platform-operations.spec.ts"
   "README.md"
+  "docs/deployment.md"
+  "docs/open-api.md"
 )
 
 for relative_path in "${required_paths[@]}"; do
@@ -63,6 +66,23 @@ if ! rg -q 'haozgpt-knowledge|HAOZGPT_STORAGE_BUCKET' "${compose_file}"; then
   exit 1
 fi
 
+if ! rg -q 'haozgpt-archive|HAOZGPT_ARCHIVE_BUCKET' "${compose_file}"; then
+  printf '部署检查失败：缺少归档 Bucket 初始化\n' >&2
+  exit 1
+fi
+
+if ! rg -q 'HAOZGPT_ARCHIVE_WORKER_ENABLED: \$\{HAOZGPT_ARCHIVE_WORKER_ENABLED:-false\}' \
+    "${compose_file}"; then
+  printf '部署检查失败：归档 Worker 必须默认关闭\n' >&2
+  exit 1
+fi
+
+if ! rg -q 'worker-enabled: \$\{HAOZGPT_ARCHIVE_WORKER_ENABLED:false\}' \
+    "${PROJECT_ROOT}/haozgpt-server/haozgpt-boot/src/main/resources/application.yml"; then
+  printf '部署检查失败：应用配置缺少归档 Worker 环境变量映射\n' >&2
+  exit 1
+fi
+
 if ! rg -q 'SA_TOKEN_COOKIE_SECURE: \$\{HAOZGPT_COOKIE_SECURE:-true\}' "${compose_file}"; then
   printf '部署检查失败：生产 Compose 的会话 Cookie 必须默认启用 Secure\n' >&2
   exit 1
@@ -88,6 +108,23 @@ fi
 if ! rg -q '反向代理层限制.*v3/api-docs.*swagger-ui.*doc.html' \
     "${PROJECT_ROOT}/docs/deployment.md"; then
   printf '部署检查失败：部署文档未说明生产文档显式开启后的访问控制\n' >&2
+  exit 1
+fi
+
+if ! rg -q 'HAOZGPT_ARCHIVE_BUCKET.*HAOZGPT_ARCHIVE_WORKER_ENABLED' \
+    "${PROJECT_ROOT}/README.md"; then
+  printf '部署检查失败：README 未说明归档 Bucket 与 Worker 开关\n' >&2
+  exit 1
+fi
+
+if ! rg -q '归档 Worker.*默认关闭' "${PROJECT_ROOT}/docs/deployment.md"; then
+  printf '部署检查失败：部署文档未说明归档 Worker 默认关闭\n' >&2
+  exit 1
+fi
+
+if ! rg -q '/api/admin/v1/operations/archive-policies' \
+    "${PROJECT_ROOT}/docs/open-api.md"; then
+  printf '部署检查失败：接口文档缺少归档治理入口\n' >&2
   exit 1
 fi
 

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {
+  Activity,
   Bot,
   CircleUserRound,
   Database,
@@ -22,6 +23,7 @@ const navigationItems: NavigationItem[] = [
   { area: 'portal', label: '门户', path: '/portal', icon: MessagesSquare },
   { area: 'workbench', label: '工作台', path: '/workbench', icon: LayoutDashboard },
   { area: 'knowledge', label: '知识库', path: '/knowledge', icon: Database },
+  { area: 'operations', label: '运营', path: '/operations/analytics', icon: Activity },
   { area: 'account', label: '账号', path: '/account/profile', icon: CircleUserRound },
 ]
 

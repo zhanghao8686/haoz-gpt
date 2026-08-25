@@ -2,13 +2,14 @@
 
 FROM node:24-alpine AS build
 
-WORKDIR /app
+WORKDIR /app/haozgpt-web
 COPY haozgpt-web/package.json haozgpt-web/package-lock.json ./
 COPY scripts/normalize-npm-lock-registry.mjs /tmp/normalize-npm-lock-registry.mjs
 RUN node /tmp/normalize-npm-lock-registry.mjs package-lock.json package-lock.public.json \
     && mv package-lock.public.json package-lock.json \
     && npm ci --registry=https://registry.npmjs.org/
 COPY haozgpt-web ./
+COPY docs /app/docs
 RUN npm run build
 
 FROM nginx:1.28-alpine
@@ -49,6 +50,6 @@ server {
 }
 EOF
 
-COPY --from=build /app/dist /usr/share/nginx/html
+COPY --from=build /app/haozgpt-web/dist /usr/share/nginx/html
 
 EXPOSE 80

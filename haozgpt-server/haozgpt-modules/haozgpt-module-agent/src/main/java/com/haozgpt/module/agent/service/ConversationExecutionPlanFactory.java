@@ -47,15 +47,28 @@ public class ConversationExecutionPlanFactory {
             ObjectNode knowledgeConfig = objectMapper.createObjectNode()
                     .put("retrievalMode", draft.retrievalMode())
                     .put("citationTokenBudget", draft.citationTokenBudget())
-                    .put("queryOptimization", draft.queryOptimization());
+                    .put("queryOptimization", draft.queryOptimization())
+                    .put("sortStrategy", draft.sortStrategy());
             ArrayNode knowledgeBaseIds = knowledgeConfig.putArray("knowledgeBaseIds");
             draft.knowledgeBaseIds().forEach(knowledgeBaseIds::add);
+            if (draft.topK() != null) {
+                knowledgeConfig.put("topK", draft.topK());
+            }
             if (draft.minimumRelevance() != null) {
                 knowledgeConfig.put("minimumRelevance", draft.minimumRelevance());
             }
             if (draft.rerankModelConfigId() != null) {
                 knowledgeConfig.put("rerankModelConfigId", draft.rerankModelConfigId());
             }
+            ArrayNode bindings = knowledgeConfig.putArray("knowledgeBindings");
+            draft.knowledgeBindings().forEach(binding -> {
+                ObjectNode bindingNode = bindings.addObject()
+                        .put("knowledgeBaseId", binding.knowledgeBaseId())
+                        .put("enabled", binding.enabled())
+                        .put("weight", binding.weight())
+                        .put("priority", binding.priority());
+                bindingNode.set("filterExpression", binding.filterExpression());
+            });
             nodes.add(node(
                     "conversation-knowledge",
                     "KNOWLEDGE",
@@ -75,6 +88,7 @@ public class ConversationExecutionPlanFactory {
                 objectMapper.createObjectNode()
                         .put("modelConfigId", draft.modelConfigId())
                         .put("prompt", "")
+                        .put("temperature", draft.temperature())
                         .put("stream", true)));
         edges.add(edge(
                 previousNodeId + "-to-llm",

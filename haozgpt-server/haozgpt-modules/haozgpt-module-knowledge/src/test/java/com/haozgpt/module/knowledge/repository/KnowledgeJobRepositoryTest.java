@@ -91,6 +91,9 @@ class KnowledgeJobRepositoryTest {
                             worker_id VARCHAR(100),
                             error_summary VARCHAR(512),
                             target_embedding_model_config_id BIGINT,
+                            cancel_requested_at TIMESTAMPTZ,
+                            cancelled_by_user_id BIGINT,
+                            cancel_reason VARCHAR(500),
                             created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
                             updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
                         )
@@ -268,6 +271,102 @@ class KnowledgeJobRepositoryTest {
                         .query(String.class)
                         .single())
                 .isEqualTo("FAILED");
+    }
+
+    /**
+     * 验证排队任务取消后不再领取并保留取消审计。
+     */
+    @Test
+    void cancelsPendingJobWithoutClaimingIt() {
+        long jobId = createJob("PENDING", 0, null);
+
+        var result = repository.cancelOperationTask(
+                jobId,
+                7L,
+                "管理员停止异常任务");
+
+        assertThat(result.decision().name()).isEqualTo("ACCEPTED");
+        assertThat(repository.claimNext(
+                        "worker-a",
+                        Instant.now().plusSeconds(1),
+                        Duration.ofMinutes(5)))
+                .isEmpty();
+        assertThat(jdbcClient.sql(
+                                """
+                                SELECT status, cancelled_by_user_id,
+                                       cancel_reason
+                                FROM knowledge_job
+                                WHERE id = :jobId
+                                """)
+                        .param("jobId", jobId)
+                        .query((resultSet, rowNumber) -> java.util.List.of(
+                                resultSet.getString("status"),
+                                resultSet.getLong("cancelled_by_user_id"),
+                                resultSet.getString("cancel_reason")))
+                        .single())
+                .containsExactly(
+                        "CANCELLED",
+                        7L,
+                        "管理员停止异常任务");
+    }
+
+    /**
+     * 验证运行任务在阶段边界幂等落为取消终态。
+     */
+    @Test
+    void settlesRunningCancellationAtStageBoundary() {
+        Instant now = Instant.now();
+        createJob("PENDING", 0, null);
+        var claimed = repository.claimNext(
+                        "worker-a",
+                        now,
+                        Duration.ofMinutes(5))
+                .orElseThrow();
+        repository.cancelOperationTask(
+                claimed.id(),
+                7L,
+                "停止处理中任务");
+
+        assertThat(repository.cancelIfRequested(claimed)).isTrue();
+        assertThat(repository.cancelIfRequested(claimed)).isFalse();
+        assertThat(jdbcClient.sql(
+                                "SELECT status FROM knowledge_job WHERE id = :jobId")
+                        .param("jobId", claimed.id())
+                        .query(String.class)
+                        .single())
+                .isEqualTo("CANCELLED");
+    }
+
+    /**
+     * 验证过期租约即使已耗尽重试，取消请求也优先进入取消终态。
+     */
+    @Test
+    void prioritizesExpiredCancellationOverExhaustionFailure() {
+        Instant now = Instant.parse("2026-08-21T04:00:00Z");
+        long jobId = createJob("RUNNING", 3, now.minusSeconds(1));
+        jdbcClient.sql(
+                        """
+                        UPDATE knowledge_job
+                        SET cancel_requested_at = :now,
+                            cancelled_by_user_id = 7,
+                            cancel_reason = '停止过期任务'
+                        WHERE id = :jobId
+                        """)
+                .param("now", now.atOffset(ZoneOffset.UTC))
+                .param("jobId", jobId)
+                .update();
+
+        assertThat(repository.claimNext(
+                        "worker-b",
+                        now,
+                        Duration.ofMinutes(5)))
+                .isEmpty();
+        assertThat(jdbcClient.sql(
+                                "SELECT status FROM knowledge_job WHERE id = :jobId")
+                        .param("jobId", jobId)
+                        .query(String.class)
+                        .single())
+                .isEqualTo("CANCELLED");
     }
 
     /**

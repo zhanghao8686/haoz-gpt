@@ -758,6 +758,11 @@ async function installAdminApi(
       return
     }
 
+    if (path === '/api/admin/v1/operations/external-services' && method === 'GET') {
+      await fulfillJson(route, [])
+      return
+    }
+
     if (path === '/api/admin/v1/model-providers' && method === 'POST') {
       state.provider = {
         id: 1,
@@ -1652,7 +1657,7 @@ test('管理员完成模型、知识库、Agent、门户和使用记录闭环', 
 
   await page.getByRole('article')
     .filter({ hasText: '可靠回答' })
-    .getByRole('button', { name: /guide\.md/ })
+    .getByRole('button', { name: '查看引用文件：guide.md' })
     .click()
   const debugSource = page.getByTestId('citation-source-drawer')
   await expect(debugSource).toContainText('快速开始')
@@ -1690,7 +1695,7 @@ test('管理员完成模型、知识库、Agent、门户和使用记录闭环', 
   await expect(page.getByText('guide.md').first()).toBeVisible()
 
   const portalAnswer = page.getByRole('article').filter({ hasText: '可靠回答' }).last()
-  await portalAnswer.getByRole('button', { name: /guide\.md/ }).click()
+  await portalAnswer.getByRole('button', { name: '查看引用文件：guide.md' }).click()
   const portalSource = page.getByTestId('citation-source-drawer')
   await expect(portalSource).toContainText('快速开始')
   await expect(portalSource).toContainText('第 2 页')

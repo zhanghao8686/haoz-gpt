@@ -11,6 +11,7 @@ import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.Statement;
 import java.util.Set;
+import java.util.List;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -70,6 +71,8 @@ class ToolSkillRepositoryTest {
                 "订单查询",
                 null,
                 "HTTP",
+                null,
+                null,
                 "GET",
                 "https://api.example.com/orders",
                 "[\"api.example.com\"]",
@@ -83,6 +86,9 @@ class ToolSkillRepositoryTest {
                 262144,
                 "Authorization",
                 "v1:encrypted",
+                "{}",
+                "LOW",
+                "NONE",
                 "ENABLED"));
         long skillId = repository.createSkill(new SkillRecord(
                 null,
@@ -91,7 +97,13 @@ class ToolSkillRepositoryTest {
                 "{\"schemaVersion\":1}",
                 "ENABLED",
                 "VALID"));
-        repository.replaceAgentBindings(agentId, Set.of(toolId), Set.of(skillId));
+        repository.replaceAgentBindings(
+                agentId,
+                List.of(new ToolSkillRepository.AgentToolBindingRecord(
+                        toolId,
+                        "EACH_CALL",
+                        3)),
+                Set.of(skillId));
 
         assertThat(repository.findEnabledToolIds(Set.of(toolId))).containsExactly(toolId);
         assertThat(repository.findBoundEnabledToolIds(agentId, Set.of(toolId)))
@@ -101,6 +113,80 @@ class ToolSkillRepositoryTest {
         assertThat(repository.findTool(toolId)).get()
                 .extracting(ToolRecord::encryptedCredential)
                 .isEqualTo("v1:encrypted");
+        assertThat(repository.findAgentToolBindings(agentId))
+                .containsExactly(new ToolSkillRepository.AgentToolBindingRecord(
+                        toolId,
+                        "EACH_CALL",
+                        3));
+    }
+
+    /**
+     * 验证三类工具的注册编码和默认确认策略可以持久化。
+     */
+    @Test
+    void persistsBuiltinAndBusinessApiToolDefinitions() {
+        ToolSkillRepository repository = new ToolSkillRepository(JdbcClient.create(dataSource));
+        long builtinId = repository.createTool(new ToolRecord(
+                null,
+                "当前时间",
+                null,
+                "BUILTIN",
+                "current_time",
+                null,
+                null,
+                null,
+                null,
+                "{}",
+                "{}",
+                "{}",
+                null,
+                1000,
+                1000,
+                1024,
+                1024,
+                null,
+                null,
+                "{\"timezone\":\"Asia/Shanghai\"}",
+                "LOW",
+                "NONE",
+                "ENABLED"));
+        long businessApiId = repository.createTool(new ToolRecord(
+                null,
+                "业务订单查询",
+                null,
+                "BUSINESS_API",
+                null,
+                "order_query",
+                null,
+                null,
+                null,
+                "{}",
+                "{}",
+                "{}",
+                null,
+                1000,
+                1000,
+                1024,
+                1024,
+                null,
+                null,
+                "{}",
+                "HIGH",
+                "EACH_CALL",
+                "ENABLED"));
+
+        assertThat(repository.findTool(builtinId)).get()
+                .extracting(
+                        ToolRecord::toolType,
+                        ToolRecord::builtinCode,
+                        ToolRecord::riskLevel)
+                .containsExactly("BUILTIN", "current_time", "LOW");
+        assertThat(repository.findTool(businessApiId)).get()
+                .extracting(
+                        ToolRecord::toolType,
+                        ToolRecord::businessApiCode,
+                        ToolRecord::defaultConfirmationPolicy)
+                .containsExactly("BUSINESS_API", "order_query", "EACH_CALL");
     }
 
     /**
@@ -187,6 +273,7 @@ class ToolSkillRepositoryTest {
         executeMigration(connection, "V9__support_embedding_model_rebuild.sql");
         executeMigration(connection, "V10__create_platform_experience_support.sql");
         executeMigration(connection, "V11__add_conversation_agent_and_knowledge_import.sql");
+        executeMigration(connection, "V12__add_agent_orchestration_and_tool_audit.sql");
     }
 
     /**

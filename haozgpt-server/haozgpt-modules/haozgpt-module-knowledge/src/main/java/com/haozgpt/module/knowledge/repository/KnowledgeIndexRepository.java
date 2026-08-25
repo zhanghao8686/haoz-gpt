@@ -880,27 +880,111 @@ public class KnowledgeIndexRepository {
             List<Long> knowledgeBaseIds,
             String query,
             int limit) {
-        return jdbcClient.sql(
-                        """
-                        SELECT chunk.id AS chunk_id,
-                               MAX(similarity(chunk_index.index_text, :query)) AS score
-                        FROM knowledge_chunk_index chunk_index
-                        JOIN knowledge_chunk chunk ON chunk.id = chunk_index.chunk_id
-                        JOIN knowledge_document document ON document.id = chunk.document_id
-                        WHERE document.knowledge_base_id IN (:knowledgeBaseIds)
-                          AND document.processing_status = 'AVAILABLE'
-                          AND chunk.index_version = document.active_index_version
-                        GROUP BY chunk.id
-                        ORDER BY score DESC, chunk.id
-                        LIMIT :limit
-                        """)
+        return searchKeyword(
+                knowledgeBaseIds,
+                query,
+                limit,
+                List.of(),
+                List.of());
+    }
+
+    /**
+     * 使用 pg_trgm 在指定文档范围内执行字面召回。
+     *
+     * @param knowledgeBaseIds 知识库主键
+     * @param query 查询文本
+     * @param limit 候选上限
+     * @param documentIds 可选文档主键
+     * @param fileNames 可选文件名
+     * @return 按分片合并的关键词候选
+     */
+    public List<ChunkCandidate> searchKeyword(
+            List<Long> knowledgeBaseIds,
+            String query,
+            int limit,
+            List<Long> documentIds,
+            List<String> fileNames) {
+        StringBuilder sql = new StringBuilder(
+                """
+                SELECT chunk.id AS chunk_id,
+                       MAX(similarity(chunk_index.index_text, :query)) AS score
+                FROM knowledge_chunk_index chunk_index
+                JOIN knowledge_chunk chunk ON chunk.id = chunk_index.chunk_id
+                JOIN knowledge_document document ON document.id = chunk.document_id
+                WHERE document.knowledge_base_id IN (:knowledgeBaseIds)
+                  AND document.processing_status = 'AVAILABLE'
+                  AND chunk.index_version = document.active_index_version
+                """);
+        if (documentIds != null && !documentIds.isEmpty()) {
+            sql.append("  AND document.id IN (:documentIds)\n");
+        }
+        if (fileNames != null && !fileNames.isEmpty()) {
+            sql.append("  AND document.file_name IN (:fileNames)\n");
+        }
+        sql.append(
+                """
+                GROUP BY chunk.id
+                ORDER BY score DESC, chunk.id
+                LIMIT :limit
+                """);
+        JdbcClient.StatementSpec statement = jdbcClient.sql(sql.toString())
                 .param("knowledgeBaseIds", knowledgeBaseIds)
                 .param("query", query)
-                .param("limit", limit)
+                .param("limit", limit);
+        if (documentIds != null && !documentIds.isEmpty()) {
+            statement = statement.param("documentIds", documentIds);
+        }
+        if (fileNames != null && !fileNames.isEmpty()) {
+            statement = statement.param("fileNames", fileNames);
+        }
+        return statement
                 .query((resultSet, rowNumber) -> new ChunkCandidate(
                         resultSet.getLong("chunk_id"),
                         resultSet.getDouble("score")))
                 .list();
+    }
+
+    /**
+     * 查询指定知识库和索引版本内满足文档过滤的向量记录主键。
+     *
+     * @param knowledgeBaseId 知识库主键
+     * @param indexVersion 活动索引版本
+     * @param documentIds 可选文档主键
+     * @param fileNames 可选文件名
+     * @return 允许参与语义检索的索引记录主键
+     */
+    public List<Long> findFilterRecordIds(
+            long knowledgeBaseId,
+            long indexVersion,
+            List<Long> documentIds,
+            List<String> fileNames) {
+        StringBuilder sql = new StringBuilder(
+                """
+                SELECT chunk_index.id
+                FROM knowledge_chunk_index chunk_index
+                JOIN knowledge_chunk chunk ON chunk.id = chunk_index.chunk_id
+                JOIN knowledge_document document ON document.id = chunk.document_id
+                WHERE document.knowledge_base_id = :knowledgeBaseId
+                  AND document.processing_status = 'AVAILABLE'
+                  AND chunk.index_version = :indexVersion
+                """);
+        if (documentIds != null && !documentIds.isEmpty()) {
+            sql.append("  AND document.id IN (:documentIds)\n");
+        }
+        if (fileNames != null && !fileNames.isEmpty()) {
+            sql.append("  AND document.file_name IN (:fileNames)\n");
+        }
+        sql.append("ORDER BY chunk_index.id\n");
+        JdbcClient.StatementSpec statement = jdbcClient.sql(sql.toString())
+                .param("knowledgeBaseId", knowledgeBaseId)
+                .param("indexVersion", indexVersion);
+        if (documentIds != null && !documentIds.isEmpty()) {
+            statement = statement.param("documentIds", documentIds);
+        }
+        if (fileNames != null && !fileNames.isEmpty()) {
+            statement = statement.param("fileNames", fileNames);
+        }
+        return statement.query(Long.class).list();
     }
 
     /**
@@ -915,9 +999,11 @@ public class KnowledgeIndexRepository {
         }
         return jdbcClient.sql(
                         """
-                        SELECT chunk.id, document.id AS document_id, document.file_name,
+                        SELECT chunk.id, document.id AS document_id,
+                               document.knowledge_base_id, document.file_name,
                                chunk.heading_path, chunk.content, chunk.position,
-                               chunk.token_count, chunk.index_version, chunk.page_number
+                               chunk.token_count, chunk.index_version,
+                               chunk.page_number
                         FROM knowledge_chunk chunk
                         JOIN knowledge_document document ON document.id = chunk.document_id
                         WHERE chunk.id IN (:chunkIds)
@@ -939,6 +1025,7 @@ public class KnowledgeIndexRepository {
         return new ChunkDetail(
                 resultSet.getLong("id"),
                 resultSet.getLong("document_id"),
+                resultSet.getLong("knowledge_base_id"),
                 resultSet.getString("file_name"),
                 resultSet.getString("heading_path"),
                 resultSet.getString("content"),
@@ -969,6 +1056,7 @@ public class KnowledgeIndexRepository {
     public record ChunkDetail(
             long chunkId,
             long documentId,
+            long knowledgeBaseId,
             String documentName,
             String headingPath,
             String content,
@@ -976,6 +1064,42 @@ public class KnowledgeIndexRepository {
             int tokenCount,
             long indexVersion,
             Integer pageNumber) {
+
+        /**
+         * 兼容未携带知识库主键的旧调用方。
+         *
+         * @param chunkId 分片主键
+         * @param documentId 文档主键
+         * @param documentName 文档名称
+         * @param headingPath 标题路径
+         * @param content 分片正文
+         * @param position 分片位置
+         * @param tokenCount Token 数
+         * @param indexVersion 索引版本
+         * @param pageNumber 可选 PDF 页码
+         */
+        public ChunkDetail(
+                long chunkId,
+                long documentId,
+                String documentName,
+                String headingPath,
+                String content,
+                int position,
+                int tokenCount,
+                long indexVersion,
+                Integer pageNumber) {
+            this(
+                    chunkId,
+                    documentId,
+                    0L,
+                    documentName,
+                    headingPath,
+                    content,
+                    position,
+                    tokenCount,
+                    indexVersion,
+                    pageNumber);
+        }
 
         /**
          * 兼容未记录 PDF 页码的旧调用方。
@@ -1001,6 +1125,7 @@ public class KnowledgeIndexRepository {
             this(
                     chunkId,
                     documentId,
+                    0L,
                     documentName,
                     headingPath,
                     content,

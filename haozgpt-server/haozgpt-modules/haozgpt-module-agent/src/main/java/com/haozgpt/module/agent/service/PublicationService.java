@@ -1,16 +1,12 @@
 package com.haozgpt.module.agent.service;
 
 import com.haozgpt.module.agent.repository.PublicationRepository;
-import com.haozgpt.module.agent.repository.PublicationRepository.ApiTokenRecord;
+import com.haozgpt.module.agent.repository.ChannelRepository;
 import com.haozgpt.module.agent.repository.PublicationRepository.PublicationRecord;
+import com.haozgpt.module.system.api.OpenApiKeyManagementApi;
 import com.haozgpt.operatelog.core.OperateLogRecorder;
 import com.haozgpt.web.error.HaozGptProblemException;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
-import java.security.SecureRandom;
 import java.time.Instant;
-import java.util.Base64;
-import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import org.springframework.http.HttpStatus;
@@ -24,10 +20,12 @@ import tools.jackson.databind.node.ObjectNode;
 @Service
 public class PublicationService {
 
-    private static final SecureRandom SECURE_RANDOM = new SecureRandom();
+    private static final int CURRENT_SNAPSHOT_SCHEMA_VERSION = 2;
 
     private final AgentDraftService agentDraftService;
     private final PublicationRepository repository;
+    private final ChannelRepository channelRepository;
+    private final OpenApiKeyManagementApi openApiKeyManagementApi;
     private final ObjectMapper objectMapper;
     private final OperateLogRecorder operateLogRecorder;
 
@@ -36,16 +34,22 @@ public class PublicationService {
      *
      * @param agentDraftService Agent 草稿服务
      * @param repository 发布仓储
+     * @param channelRepository 渠道仓储
+     * @param openApiKeyManagementApi 平台 Key 管理 API
      * @param objectMapper JSON 编解码器
      * @param operateLogRecorder 操作日志记录器
      */
     public PublicationService(
             AgentDraftService agentDraftService,
             PublicationRepository repository,
+            ChannelRepository channelRepository,
+            OpenApiKeyManagementApi openApiKeyManagementApi,
             ObjectMapper objectMapper,
             OperateLogRecorder operateLogRecorder) {
         this.agentDraftService = agentDraftService;
         this.repository = repository;
+        this.channelRepository = channelRepository;
+        this.openApiKeyManagementApi = openApiKeyManagementApi;
         this.objectMapper = objectMapper;
         this.operateLogRecorder = operateLogRecorder;
     }
@@ -70,8 +74,9 @@ public class PublicationService {
                 agentId,
                 versionNo,
                 snapshot.workflowVersion(),
-                snapshot.schemaVersion(),
+                CURRENT_SNAPSHOT_SCHEMA_VERSION,
                 writeSnapshot(snapshot));
+        channelRepository.ensureLegacyWebChannel(agentId, snapshot.agentName());
         operateLogRecorder.recordSuccess(
                 "AGENT_PUBLISH",
                 "AGENT",
@@ -155,6 +160,13 @@ public class PublicationService {
                         "publication-version-not-found",
                         "Agent 发布版本不存在",
                         "会话绑定的 Agent 发布版本不存在"));
+        if ("OFFLINE".equals(publication.status())) {
+            throw new HaozGptProblemException(
+                    HttpStatus.UNPROCESSABLE_CONTENT,
+                    "publication-offline",
+                    "Agent 发布版本已下线",
+                    "会话绑定的 Agent 发布版本已经下线");
+        }
         return new PublishedExecution(
                 publication.versionNo(),
                 readSnapshot(publication.snapshotJson()));
@@ -170,36 +182,16 @@ public class PublicationService {
     @Transactional
     public CreatedApiTokenView createApiToken(long agentId, String name) {
         requireCurrentPublication(agentId);
-        String normalizedName = name == null ? "" : name.trim();
-        if (normalizedName.isEmpty() || normalizedName.length() > 100) {
-            throw new HaozGptProblemException(
-                    HttpStatus.BAD_REQUEST,
-                    "validation-failed",
-                    "API Token 配置校验失败",
-                    "API Token 名称不能为空且不能超过 100 个字符");
-        }
-        String token = generateToken();
-        String prefix = token.substring(0, Math.min(12, token.length()));
-        ApiTokenRecord record = repository.createApiToken(
-                agentId,
-                normalizedName,
-                prefix,
-                digest(token));
-        operateLogRecorder.recordSuccess(
-                "API_TOKEN_CREATE",
-                "API_TOKEN",
-                record.id(),
-                Map.of(
-                        "agentId", agentId,
-                        "name", record.name()));
+        OpenApiKeyManagementApi.CreatedAgentApiKey record =
+                openApiKeyManagementApi.createAgentChatKey(agentId, name);
         return new CreatedApiTokenView(
                 record.id(),
                 record.agentId(),
                 record.name(),
-                record.tokenPrefix(),
+                record.prefix(),
                 record.status(),
                 record.createdAt(),
-                token);
+                record.apiKey());
     }
 
     /**
@@ -210,8 +202,15 @@ public class PublicationService {
      */
     public List<ApiTokenView> listApiTokens(long agentId) {
         getCurrentPublication(agentId);
-        return repository.findApiTokens(agentId).stream()
-                .map(this::toTokenView)
+        return openApiKeyManagementApi.listAgentChatKeys(agentId).stream()
+                .map(token -> new ApiTokenView(
+                        token.id(),
+                        token.agentId(),
+                        token.name(),
+                        token.prefix(),
+                        token.status(),
+                        token.createdAt(),
+                        token.revokedAt()))
                 .toList();
     }
 
@@ -223,35 +222,7 @@ public class PublicationService {
      */
     @Transactional
     public void revokeApiToken(long agentId, long tokenId) {
-        if (!repository.revokeApiToken(agentId, tokenId)) {
-            throw new HaozGptProblemException(
-                    HttpStatus.NOT_FOUND,
-                    "api-token-not-found",
-                    "API Token 不存在",
-                    "API Token 不存在或已经撤销");
-        }
-        operateLogRecorder.recordSuccess(
-                "API_TOKEN_REVOKE",
-                "API_TOKEN",
-                tokenId,
-                Map.of("agentId", agentId));
-    }
-
-    /**
-     * 校验 Bearer Token 并返回其授权 Agent 的当前发布快照。
-     *
-     * @param agentId 路径中的 Agent 主键
-     * @param authorization Authorization 请求头
-     * @return 发布执行数据
-     */
-    public PublishedExecution authorizePublishedRun(
-            long agentId,
-            String authorization) {
-        String token = bearerToken(authorization);
-        ApiTokenRecord tokenRecord = repository.findActiveTokenByDigest(digest(token))
-                .filter(record -> record.agentId() == agentId)
-                .orElseThrow(this::apiTokenInvalid);
-        return resolvePublishedRun(tokenRecord.agentId());
+        openApiKeyManagementApi.revokeAgentChatKey(agentId, tokenId);
     }
 
     /**
@@ -267,48 +238,6 @@ public class PublicationService {
                         "publication-not-found",
                         "Agent 尚未发布",
                         "该 Agent 当前没有可用的发布版本"));
-    }
-
-    /**
-     * 解析严格的 Bearer Token 请求头。
-     *
-     * @param authorization Authorization 请求头
-     * @return Token 明文
-     */
-    private String bearerToken(String authorization) {
-        if (authorization == null
-                || !authorization.regionMatches(true, 0, "Bearer ", 0, 7)
-                || authorization.substring(7).isBlank()) {
-            throw apiTokenInvalid();
-        }
-        return authorization.substring(7).trim();
-    }
-
-    /**
-     * 生成不可预测的开放 API Token。
-     *
-     * @return Token 明文
-     */
-    private String generateToken() {
-        byte[] randomBytes = new byte[32];
-        SECURE_RANDOM.nextBytes(randomBytes);
-        return "hzg_" + Base64.getUrlEncoder().withoutPadding().encodeToString(randomBytes);
-    }
-
-    /**
-     * 计算 Token 的 SHA-256 十六进制摘要。
-     *
-     * @param token Token 明文
-     * @return 摘要
-     */
-    private String digest(String token) {
-        try {
-            return HexFormat.of().formatHex(
-                    MessageDigest.getInstance("SHA-256")
-                            .digest(token.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
-        } catch (NoSuchAlgorithmException exception) {
-            throw new IllegalStateException("当前 JDK 不支持 SHA-256", exception);
-        }
     }
 
     /**
@@ -372,23 +301,6 @@ public class PublicationService {
     }
 
     /**
-     * 转换不含摘要的 Token 管理视图。
-     *
-     * @param token Token 记录
-     * @return Token 管理视图
-     */
-    private ApiTokenView toTokenView(ApiTokenRecord token) {
-        return new ApiTokenView(
-                token.id(),
-                token.agentId(),
-                token.name(),
-                token.tokenPrefix(),
-                token.status(),
-                token.createdAt(),
-                token.revokedAt());
-    }
-
-    /**
      * 创建统一发布校验错误。
      *
      * @param detail 错误说明
@@ -400,19 +312,6 @@ public class PublicationService {
                 "publication-invalid",
                 "Agent 发布校验失败",
                 detail);
-    }
-
-    /**
-     * 创建统一 Token 认证错误。
-     *
-     * @return Token 认证错误
-     */
-    private HaozGptProblemException apiTokenInvalid() {
-        return new HaozGptProblemException(
-                HttpStatus.UNAUTHORIZED,
-                "api-token-invalid",
-                "API Token 无效",
-                "API Token 无效或已经撤销");
     }
 
     public record PublicationView(

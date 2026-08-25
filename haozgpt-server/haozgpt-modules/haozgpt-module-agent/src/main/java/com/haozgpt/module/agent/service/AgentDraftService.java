@@ -1,12 +1,14 @@
 package com.haozgpt.module.agent.service;
 
 import com.haozgpt.module.agent.repository.AgentRepository;
+import com.haozgpt.module.agent.repository.AgentRepository.AgentPageQuery;
 import com.haozgpt.module.agent.repository.AgentRepository.AgentRecord;
 import com.haozgpt.module.agent.repository.AgentRepository.WorkflowRecord;
 import com.haozgpt.module.agent.repository.ConversationAgentRepository;
 import com.haozgpt.module.agent.repository.ToolSkillRepository;
 import com.haozgpt.module.agent.workflow.WorkflowValidator;
 import com.haozgpt.module.knowledge.api.KnowledgeBaseAvailabilityApi;
+import com.haozgpt.module.knowledge.api.KnowledgeBaseAvailabilityApi.KnowledgeBaseSummary;
 import com.haozgpt.module.system.api.ModelRuntimeConfiguration;
 import com.haozgpt.module.system.api.ModelRuntimeConfigurationService;
 import com.haozgpt.web.error.HaozGptProblemException;
@@ -76,7 +78,7 @@ public class AgentDraftService {
      * @return Agent 草稿列表
      */
     public List<AgentDraftView> list() {
-        return list(null);
+        return list((AgentType) null);
     }
 
     /**
@@ -90,6 +92,34 @@ public class AgentDraftService {
                 .stream()
                 .map(this::toView)
                 .toList();
+    }
+
+    /**
+     * 按管理筛选条件分页查询 Agent。
+     *
+     * @param query 分页筛选条件
+     * @return Agent 分页
+     */
+    public AgentDraftPage list(AgentDraftQuery query) {
+        AgentDraftQuery normalized = normalizeQuery(query);
+        var page = repository.findAgentPage(new AgentPageQuery(
+                normalized.keyword(),
+                normalized.agentType() == null ? null : normalized.agentType().name(),
+                normalized.enabled(),
+                normalized.status(),
+                normalized.updatedFrom(),
+                normalized.updatedTo(),
+                (normalized.page() - 1) * normalized.size(),
+                normalized.size()));
+        long totalPages = page.total() == 0
+                ? 0
+                : (page.total() + normalized.size() - 1) / normalized.size();
+        return new AgentDraftPage(
+                normalized.page(),
+                normalized.size(),
+                page.total(),
+                totalPages,
+                page.items().stream().map(this::toView).toList());
     }
 
     /**
@@ -117,6 +147,10 @@ public class AgentDraftService {
                 validated.description(),
                 "DRAFT",
                 validated.agentType().name(),
+                true,
+                null,
+                null,
+                null,
                 validated.modelConfigId(),
                 validated.systemPrompt(),
                 0L,
@@ -154,6 +188,10 @@ public class AgentDraftService {
                 validated.description(),
                 existing.status(),
                 existing.agentType(),
+                existing.enabled(),
+                existing.avatarStorageType(),
+                existing.avatarBucket(),
+                existing.avatarObjectKey(),
                 validated.modelConfigId(),
                 validated.systemPrompt(),
                 existing.draftVersion(),
@@ -164,6 +202,43 @@ public class AgentDraftService {
             return toView(requireAgent(agentId));
         } catch (DataIntegrityViolationException exception) {
             throw conflict("Agent 名称或引用已存在");
+        }
+    }
+
+    /**
+     * 更新 Agent 是否允许创建新运行。
+     *
+     * @param agentId Agent 主键
+     * @param enabled 是否启用
+     * @return 更新后的 Agent
+     */
+    @Transactional
+    public AgentDraftView updateEnabled(long agentId, boolean enabled) {
+        repository.lockAgent(agentId);
+        requireAgent(agentId);
+        if (!repository.updateEnabled(agentId, enabled)) {
+            throw new HaozGptProblemException(
+                    HttpStatus.NOT_FOUND,
+                    "agent-not-found",
+                    "Agent 不存在",
+                    "Agent 不存在或已经归档");
+        }
+        return toView(requireAgent(agentId));
+    }
+
+    /**
+     * 校验 Agent 当前允许创建新运行。
+     *
+     * @param agentId Agent 主键
+     */
+    public void requireEnabled(long agentId) {
+        AgentRecord agent = requireAgent(agentId);
+        if (!agent.enabled()) {
+            throw new HaozGptProblemException(
+                    HttpStatus.CONFLICT,
+                    "agent-disabled",
+                    "Agent 已停用",
+                    "Agent 已停用，不能创建新运行");
         }
     }
 
@@ -276,9 +351,13 @@ public class AgentDraftService {
         validateWorkflowReferences(agent, workflow.workflow());
         ToolSkillService.SkillRuntimeCapabilities skillCapabilities =
                 toolSkillService.resolveBoundSkillCapabilities(agent.id());
-        Set<Long> toolIds = new LinkedHashSet<>(
-                toolSkillRepository.findAgentToolIds(agent.id()));
-        toolIds.addAll(skillCapabilities.toolIds());
+        List<AgentExecutionSnapshot.ToolBindingConfiguration> toolBindings =
+                toolSkillService.resolveExecutionToolBindings(
+                        agent.id(),
+                        skillCapabilities.toolIds());
+        Set<Long> toolIds = toolBindings.stream()
+                .map(AgentExecutionSnapshot.ToolBindingConfiguration::toolId)
+                .collect(java.util.stream.Collectors.toUnmodifiableSet());
         return new AgentExecutionSnapshot(
                 agent.id(),
                 agent.name(),
@@ -293,7 +372,14 @@ public class AgentDraftService {
                 toolIds,
                 AgentType.WORKFLOW.name(),
                 workflow.version(),
-                AgentExecutionSnapshot.ConversationExperience.empty());
+                AgentExecutionSnapshot.ConversationExperience.empty(),
+                new AgentExecutionSnapshot.AvatarReference(
+                        agent.avatarStorageType(),
+                        agent.avatarBucket(),
+                        agent.avatarObjectKey()),
+                AgentExecutionSnapshot.GenerationConfiguration.defaults(),
+                AgentExecutionSnapshot.RoutingConfiguration.defaults(),
+                toolBindings);
     }
 
     /**
@@ -339,7 +425,10 @@ public class AgentDraftService {
     private void validateWorkflowReferences(AgentRecord agent, JsonNode workflow) {
         requireChatModel(agent.modelConfigId(), "Agent");
         Set<Long> workflowKnowledgeBaseIds = new LinkedHashSet<>();
+        List<Set<Long>> knowledgeNodeBaseIds = new ArrayList<>();
         Set<Long> workflowToolIds = new LinkedHashSet<>();
+        ToolSkillService.SkillRuntimeCapabilities skillCapabilities =
+                toolSkillService.resolveBoundSkillCapabilities(agent.id());
         for (JsonNode node : workflow.path("nodes")) {
             String nodeType = nodeType(node);
             JsonNode config = nodeConfig(node);
@@ -348,9 +437,20 @@ public class AgentDraftService {
                 requireChatModel(modelConfigId, "模型 " + modelConfigId);
             }
             if ("KNOWLEDGE".equals(nodeType)) {
+                Set<Long> nodeKnowledgeBaseIds = new LinkedHashSet<>();
                 for (JsonNode knowledgeBaseId : config.path("knowledgeBaseIds")) {
-                    workflowKnowledgeBaseIds.add(knowledgeBaseId.asLong());
+                    long value = knowledgeBaseId.asLong();
+                    nodeKnowledgeBaseIds.add(value);
                 }
+                nodeKnowledgeBaseIds.addAll(skillCapabilities.knowledgeBaseIds());
+                for (JsonNode binding : config.path("knowledgeBindings")) {
+                    if (!binding.path("enabled").asBoolean(true)) {
+                        nodeKnowledgeBaseIds.remove(
+                                binding.path("knowledgeBaseId").asLong());
+                    }
+                }
+                workflowKnowledgeBaseIds.addAll(nodeKnowledgeBaseIds);
+                knowledgeNodeBaseIds.add(Set.copyOf(nodeKnowledgeBaseIds));
                 if (config.has("rerankModelConfigId")) {
                     long modelConfigId = config.path("rerankModelConfigId").asLong();
                     requireModelCapability(
@@ -364,23 +464,47 @@ public class AgentDraftService {
                 workflowToolIds.add(config.path("toolId").asLong());
             }
         }
-        Set<Long> allowedKnowledgeBaseIds = repository.findKnowledgeBaseIds(agent.id());
+        Set<Long> allowedKnowledgeBaseIds =
+                new LinkedHashSet<>(repository.findKnowledgeBaseIds(agent.id()));
+        allowedKnowledgeBaseIds.addAll(skillCapabilities.knowledgeBaseIds());
         for (Long knowledgeBaseId : workflowKnowledgeBaseIds) {
             if (!allowedKnowledgeBaseIds.contains(knowledgeBaseId)) {
                 throw referenceInvalid("知识库 " + knowledgeBaseId + " 未绑定到当前 Agent 草稿");
             }
         }
         requireActiveKnowledgeBases(workflowKnowledgeBaseIds);
+        knowledgeNodeBaseIds.forEach(this::requireCompatibleKnowledgeBases);
         Set<Long> boundEnabledToolIds =
                 toolSkillRepository.findBoundEnabledToolIds(agent.id(), workflowToolIds);
-        Set<Long> skillToolIds = workflowToolIds.isEmpty()
-                ? Set.of()
-                : toolSkillService.resolveBoundSkillCapabilities(agent.id()).toolIds();
         for (Long toolId : workflowToolIds) {
-            if (!boundEnabledToolIds.contains(toolId) && !skillToolIds.contains(toolId)) {
+            if (!boundEnabledToolIds.contains(toolId)
+                    && !skillCapabilities.toolIds().contains(toolId)) {
                 throw referenceInvalid(
                         "工具 " + toolId + " 未绑定到当前 Agent 或不可用");
             }
+        }
+    }
+
+    /**
+     * 校验同一知识节点使用的知识库采用相同 Embedding 模型。
+     *
+     * @param knowledgeBaseIds 知识节点使用的知识库主键
+     */
+    private void requireCompatibleKnowledgeBases(Set<Long> knowledgeBaseIds) {
+        if (knowledgeBaseIds.size() < 2) {
+            return;
+        }
+        List<KnowledgeBaseSummary> knowledgeBases =
+                knowledgeBaseAvailabilityApi.findAvailableKnowledgeBases(knowledgeBaseIds);
+        if (knowledgeBases.size() != knowledgeBaseIds.size()) {
+            throw referenceInvalid("知识节点引用的知识库不存在或不可用");
+        }
+        long embeddingModelCount = knowledgeBases.stream()
+                .map(KnowledgeBaseSummary::embeddingModelConfigId)
+                .distinct()
+                .count();
+        if (embeddingModelCount > 1) {
+            throw referenceInvalid("同一知识节点的知识库必须使用相同 Embedding 模型");
         }
     }
 
@@ -455,6 +579,38 @@ public class AgentDraftService {
     }
 
     /**
+     * 校验并规范化 Agent 管理分页条件。
+     *
+     * @param query 原始分页条件
+     * @return 规范化分页条件
+     */
+    private AgentDraftQuery normalizeQuery(AgentDraftQuery query) {
+        if (query == null || query.page() < 1 || query.size() < 1 || query.size() > 100) {
+            throw invalid("分页参数无效");
+        }
+        String status = query.status() == null || query.status().isBlank()
+                ? "DRAFT"
+                : query.status().trim().toUpperCase();
+        if (!Set.of("DRAFT", "ARCHIVED").contains(status)) {
+            throw invalid("Agent 状态只能是 DRAFT 或 ARCHIVED");
+        }
+        if (query.updatedFrom() != null
+                && query.updatedTo() != null
+                && query.updatedFrom().isAfter(query.updatedTo())) {
+            throw invalid("更新时间开始值不能晚于结束值");
+        }
+        return new AgentDraftQuery(
+                query.page(),
+                query.size(),
+                blankToNull(query.keyword()),
+                query.agentType(),
+                query.enabled(),
+                status,
+                query.updatedFrom(),
+                query.updatedTo());
+    }
+
+    /**
      * 查询必须存在的 Agent 草稿。
      *
      * @param agentId Agent 主键
@@ -491,6 +647,10 @@ public class AgentDraftService {
                 agent.name(),
                 agent.description(),
                 agent.status(),
+                agent.enabled(),
+                agent.avatarStorageType(),
+                agent.avatarBucket(),
+                agent.avatarObjectKey(),
                 agent.modelConfigId(),
                 agent.systemPrompt(),
                 draftVersion,
@@ -694,6 +854,10 @@ public class AgentDraftService {
             String name,
             String description,
             String status,
+            boolean enabled,
+            String avatarStorageType,
+            String avatarBucket,
+            String avatarObjectKey,
             long modelConfigId,
             String systemPrompt,
             long draftVersion,
@@ -732,6 +896,10 @@ public class AgentDraftService {
                     name,
                     description,
                     status,
+                    true,
+                    null,
+                    null,
+                    null,
                     modelConfigId,
                     systemPrompt,
                     draftVersion,
@@ -739,6 +907,25 @@ public class AgentDraftService {
                     updatedAt,
                     workflow);
         }
+    }
+
+    public record AgentDraftQuery(
+            int page,
+            int size,
+            String keyword,
+            AgentType agentType,
+            Boolean enabled,
+            String status,
+            OffsetDateTime updatedFrom,
+            OffsetDateTime updatedTo) {
+    }
+
+    public record AgentDraftPage(
+            int page,
+            int size,
+            long total,
+            long totalPages,
+            List<AgentDraftView> items) {
     }
 
     public record WorkflowDraftView(

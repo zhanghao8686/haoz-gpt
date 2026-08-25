@@ -14,6 +14,7 @@ import {
   createAssistantMessage,
   useAgentRun,
   type ChatCitation,
+  type ChatAudioAttachment,
   type ChatMessage,
 } from '../../composables/useAgentRun'
 import ChatComposer from '../../components/chat/ChatComposer.vue'
@@ -33,6 +34,7 @@ interface PortalMessage {
   status?: ChatMessage['status']
   durationMs?: number
   requestId?: string
+  audioAttachments?: ChatAudioAttachment[]
 }
 
 interface PortalConversation {
@@ -101,6 +103,7 @@ async function loadConversation(): Promise<void> {
         requestId: message.requestId,
         error: status === 'failed' ? message.content : undefined,
         createdAt: message.createdAt,
+        audioAttachments: message.audioAttachments ?? [],
       }
     })
     messages.value = restoredMessages
@@ -168,8 +171,49 @@ async function sendMessage(content: string): Promise<void> {
     assistantMessage: reactiveAssistantMessage,
   })
 
-  if (reactiveAssistantMessage.status === 'completed') {
+  if (
+    reactiveAssistantMessage.status === 'completed'
+    || reactiveAssistantMessage.status === 'stopped'
+  ) {
     await loadConversation()
+  }
+  await portalContext?.refreshConversations()
+}
+
+/**
+ * 上传或录制语音，并在 ASR 成功后使用转写文本运行会话。
+ *
+ * @param file 音频文件
+ */
+async function sendVoice(file: File): Promise<void> {
+  if (!conversation.value || runner.isRunning.value) {
+    return
+  }
+  messageSequence += 1
+  const assistantMessage = createAssistantMessage(`assistant-${messageSequence}`)
+  messages.value.push(assistantMessage)
+  const reactiveAssistantMessage = messages.value[messages.value.length - 1]
+  const body = new FormData()
+  body.append('audio', file)
+  pageError.value = ''
+  sourceCitations.value = []
+  runDetailOpen.value = false
+  selectedRunId.value = undefined
+
+  await runner.start({
+    endpoint: `/api/admin/v1/portal/conversations/${conversation.value.id}/voice-runs`,
+    body,
+    assistantMessage: reactiveAssistantMessage,
+  })
+
+  if (
+    reactiveAssistantMessage.status === 'completed'
+    || reactiveAssistantMessage.status === 'stopped'
+  ) {
+    await loadConversation()
+  } else if (reactiveAssistantMessage.status === 'failed') {
+    messages.value = messages.value.filter(message => message !== reactiveAssistantMessage)
+    pageError.value = reactiveAssistantMessage.error || '语音识别失败，请稍后重试'
   }
   await portalContext?.refreshConversations()
 }
@@ -331,7 +375,10 @@ onBeforeUnmount(() => {
             v-model="draftMessage"
             :running="runner.isRunning.value"
             :disabled="isLoading"
+            voice-enabled
+            :voice-busy="runner.isRunning.value"
             @send="sendMessage"
+            @voice="sendVoice"
             @stop="runner.stop"
           />
         </div>

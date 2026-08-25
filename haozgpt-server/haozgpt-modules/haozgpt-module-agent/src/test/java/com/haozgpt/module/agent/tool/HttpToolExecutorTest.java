@@ -142,9 +142,42 @@ class HttpToolExecutorTest {
         assertThatThrownBy(() -> executor.execute(
                         tool(baseUrl + "/redirect", 1024, 1024, null, null, null, 1000),
                         Map.of()))
-                .isInstanceOf(HaozGptProblemException.class)
-                .hasMessageContaining("不允许重定向");
+                .isInstanceOf(HttpToolResponseException.class)
+                .satisfies(error -> {
+                    HttpToolResponseException responseError =
+                            (HttpToolResponseException) error;
+                    assertThat(responseError.httpStatus()).isEqualTo(302);
+                    assertThat(responseError.problem())
+                            .isInstanceOf(HaozGptProblemException.class)
+                            .hasMessageContaining("不允许重定向");
+                });
         assertThat(redirectedRequests).hasValue(0);
+    }
+
+    /**
+     * 验证非成功响应会保留真实 HTTP 状态，同时提供稳定工具错误。
+     */
+    @Test
+    void preservesNonSuccessHttpStatusForAudit() {
+        server.createContext("/unprocessable", exchange -> {
+            exchange.sendResponseHeaders(422, -1);
+            exchange.close();
+        });
+
+        assertThatThrownBy(() -> executor.execute(
+                        tool(baseUrl + "/unprocessable", 1024, 1024, null, null, null, 1000),
+                        Map.of()))
+                .isInstanceOf(HttpToolResponseException.class)
+                .satisfies(error -> {
+                    HttpToolResponseException responseError =
+                            (HttpToolResponseException) error;
+                    assertThat(responseError.httpStatus()).isEqualTo(422);
+                    assertThat(responseError.problem().type())
+                            .isEqualTo("http-tool-execution-failed");
+                    assertThat(responseError.problem().status().value()).isEqualTo(502);
+                    assertThat(responseError.problem())
+                            .hasMessageContaining("返回非成功状态");
+                });
     }
 
     /**

@@ -452,7 +452,7 @@ class AgentRunIntegrationTest {
                 tokenId,
                 token,
                 "AGENT_PUBLISH",
-                "API_TOKEN_CREATE");
+                "OPEN_API_KEY_CREATE");
 
         HttpResponse<String> updatedAgent = sendJson(
                 "PUT",
@@ -521,13 +521,13 @@ class AgentRunIntegrationTest {
                 tokenId,
                 token,
                 "AGENT_PUBLISH",
-                "API_TOKEN_CREATE",
-                "API_TOKEN_REVOKE");
+                "OPEN_API_KEY_CREATE",
+                "OPEN_API_KEY_REVOKE");
         HttpResponse<String> revokedRun = sendPublishedRun(
                 "/api/open/v1/agents/" + agentId + "/runs",
                 token);
         assertThat(revokedRun.statusCode()).isEqualTo(401);
-        assertThat(revokedRun.body()).contains("api-token-invalid");
+        assertThat(revokedRun.body()).contains("open-api-key-invalid");
     }
 
     /**
@@ -921,13 +921,13 @@ class AgentRunIntegrationTest {
                 Statement statement = connection.createStatement();
                 ResultSet resultSet = statement.executeQuery(
                         """
-                        SELECT token_digest
-                        FROM agent_api_token
+                        SELECT key_digest
+                        FROM sys_api_key
                         ORDER BY id DESC
                         LIMIT 1
                         """)) {
             assertThat(resultSet.next()).isTrue();
-            assertThat(resultSet.getString("token_digest"))
+            assertThat(resultSet.getString("key_digest"))
                     .hasSize(64)
                     .isNotEqualTo(token);
         }
@@ -950,7 +950,7 @@ class AgentRunIntegrationTest {
         try (Connection connection = dataSource.getConnection();
                 Statement statement = connection.createStatement();
                 ResultSet tokenResult = statement.executeQuery(
-                        "SELECT token_digest FROM agent_api_token WHERE id = " + tokenId)) {
+                        "SELECT key_digest FROM sys_api_key WHERE id = " + tokenId)) {
             assertThat(tokenResult.next()).isTrue();
             tokenDigest = tokenResult.getString(1);
         }
@@ -960,10 +960,14 @@ class AgentRunIntegrationTest {
                         """
                         SELECT operation, target_type, target_id, result, request_id, detail::text
                         FROM sys_audit_log
-                        WHERE operation IN ('AGENT_PUBLISH', 'API_TOKEN_CREATE', 'API_TOKEN_REVOKE')
+                        WHERE operation IN (
+                            'AGENT_PUBLISH',
+                            'OPEN_API_KEY_CREATE',
+                            'OPEN_API_KEY_REVOKE'
+                        )
                           AND (
                               (target_type = 'AGENT' AND target_id = '%d')
-                              OR (target_type = 'API_TOKEN' AND target_id = '%d')
+                              OR (target_type = 'OPEN_API_KEY' AND target_id = '%d')
                           )
                         ORDER BY id
                         """

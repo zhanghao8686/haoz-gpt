@@ -14,6 +14,7 @@ import com.haozgpt.module.knowledge.service.KnowledgeJobWorker;
 import com.haozgpt.module.knowledge.service.KnowledgeImportJobWorker;
 import com.haozgpt.storage.core.exception.ObjectStorageErrorCode;
 import com.haozgpt.storage.core.exception.ObjectStorageException;
+import com.haozgpt.storage.core.model.StorageCapacity;
 import com.haozgpt.storage.core.model.StorageType;
 import com.haozgpt.storage.core.model.StoredObject;
 import com.haozgpt.storage.core.port.ObjectStorage;
@@ -599,6 +600,46 @@ class KnowledgeAdminIntegrationTest {
     }
 
     /**
+     * 验证内存对象存储替身支持新增治理契约。
+     */
+    @Test
+    void supportsInMemoryObjectStorageGovernanceContract() {
+        byte[] firstContent = "first".getBytes(StandardCharsets.UTF_8);
+        byte[] nestedContent = "nested".getBytes(StandardCharsets.UTF_8);
+        String firstObjectKey = "governance/z.txt";
+        String nestedObjectKey = "governance/nested/a.txt";
+        String copiedObjectKey = "governance/copied.txt";
+
+        objectStorage.save(
+                firstObjectKey,
+                new ByteArrayInputStream(firstContent),
+                firstContent.length,
+                MediaType.TEXT_PLAIN_VALUE);
+        objectStorage.save(
+                nestedObjectKey,
+                new ByteArrayInputStream(nestedContent),
+                nestedContent.length,
+                MediaType.TEXT_PLAIN_VALUE);
+
+        assertThat(objectStorage.defaultBucket()).isEqualTo("knowledge");
+        assertThat(objectStorage.list("knowledge", "governance/"))
+                .extracting(StoredObject::objectKey)
+                .containsExactly(nestedObjectKey, firstObjectKey);
+        assertThat(objectStorage.exists("knowledge", firstObjectKey)).isTrue();
+        assertThat(objectStorage.exists("knowledge", "governance/missing.txt")).isFalse();
+        assertThat(objectStorage.capacity("knowledge", "governance/"))
+                .isEqualTo(new StorageCapacity(firstContent.length + nestedContent.length, null));
+
+        objectStorage.copy("knowledge", firstObjectKey, "knowledge", copiedObjectKey);
+
+        assertThat(objectStorage.content(copiedObjectKey)).isEqualTo(firstContent);
+
+        objectStorage.delete("knowledge", firstObjectKey);
+        objectStorage.delete("knowledge", nestedObjectKey);
+        objectStorage.delete("knowledge", copiedObjectKey);
+    }
+
+    /**
      * 验证数据库只登记隔离对象键，并创建可恢复处理任务。
      *
      * @param knowledgeBaseId 知识库主键
@@ -963,8 +1004,91 @@ class KnowledgeAdminIntegrationTest {
         private final AtomicBoolean failNextDelete = new AtomicBoolean();
 
         /**
+         * 返回测试对象存储使用的默认桶。
+         *
+         * @return 默认存储桶
+         */
+        @Override
+        public String defaultBucket() {
+            return BUCKET;
+        }
+
+        /**
+         * 按对象键前缀返回稳定排序的测试对象列表。
+         *
+         * @param bucket 存储桶
+         * @param prefix 可选对象键前缀
+         * @return 对象摘要列表
+         */
+        @Override
+        public List<StoredObject> list(String bucket, String prefix) {
+            if (!BUCKET.equals(bucket)) {
+                return List.of();
+            }
+            String effectivePrefix = prefix == null ? "" : prefix;
+            return objects.keySet().stream()
+                    .filter(objectKey -> objectKey.startsWith(effectivePrefix))
+                    .sorted()
+                    .map(objectKey -> metadata(bucket, objectKey))
+                    .toList();
+        }
+
+        /**
+         * 判断测试对象存储中是否存在指定对象。
+         *
+         * @param bucket 存储桶
+         * @param objectKey 对象键
+         * @return 对象存在时返回 true
+         */
+        @Override
+        public boolean exists(String bucket, String objectKey) {
+            return BUCKET.equals(bucket) && objects.containsKey(objectKey);
+        }
+
+        /**
+         * 统计匹配前缀的测试对象总字节数。
+         *
+         * @param bucket 存储桶
+         * @param prefix 可选对象键前缀
+         * @return 已用容量和未知的总容量
+         */
+        @Override
+        public StorageCapacity capacity(String bucket, String prefix) {
+            long usedBytes = list(bucket, prefix).stream()
+                    .mapToLong(StoredObject::size)
+                    .sum();
+            return new StorageCapacity(usedBytes, null);
+        }
+
+        /**
+         * 在测试对象存储中复制对象内容。
+         *
+         * @param sourceBucket 源存储桶
+         * @param sourceObjectKey 源对象键
+         * @param targetBucket 目标存储桶
+         * @param targetObjectKey 目标对象键
+         */
+        @Override
+        public void copy(
+                String sourceBucket,
+                String sourceObjectKey,
+                String targetBucket,
+                String targetObjectKey) {
+            byte[] sourceContent = objects.get(sourceObjectKey);
+            if (!BUCKET.equals(sourceBucket)
+                    || !BUCKET.equals(targetBucket)
+                    || sourceContent == null) {
+                throw new ObjectStorageException(
+                        ObjectStorageErrorCode.NOT_FOUND,
+                        "测试对象不存在");
+            }
+            objects.put(targetObjectKey, sourceContent.clone());
+        }
+
+        /**
          * 将上传流保存到测试内存对象存储。
          *
+         * @param bucket 存储桶
          * @param objectKey 对象键
          * @param inputStream 内容流
          * @param contentLength 内容字节数
@@ -973,16 +1097,22 @@ class KnowledgeAdminIntegrationTest {
          */
         @Override
         public StoredObject save(
+                String bucket,
                 String objectKey,
                 InputStream inputStream,
                 long contentLength,
                 String contentType) {
+            if (!BUCKET.equals(bucket)) {
+                throw new ObjectStorageException(
+                        ObjectStorageErrorCode.INVALID_REQUEST,
+                        "测试对象存储桶无效");
+            }
             try {
                 byte[] content = inputStream.readAllBytes();
                 objects.put(objectKey, content);
                 return new StoredObject(
                         StorageType.MINIO,
-                        BUCKET,
+                        bucket,
                         objectKey,
                         contentType,
                         content.length,

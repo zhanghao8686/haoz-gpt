@@ -5,6 +5,7 @@ import {
   Bot,
   FlaskConical,
   LoaderCircle,
+  RadioTower,
   Rocket,
   Settings2,
   Workflow,
@@ -32,11 +33,11 @@ let loadSequence = 0
  */
 async function ensureCorrectEditor(currentAgent: AgentDraft): Promise<void> {
   const routeSection = route.path.split('/').filter(Boolean).at(-1) ?? ''
-  const isSharedPublishRoute = routeSection === 'publish'
+  const isSharedRoute = ['publish', 'channels'].includes(routeSection)
   const isMatchingEditor = currentAgent.agentType === 'CONVERSATION'
     ? routeSection === 'conversation'
     : ['settings', 'workflow', 'debug'].includes(routeSection)
-  if (!isSharedPublishRoute && !isMatchingEditor) {
+  if (!isSharedRoute && !isMatchingEditor) {
     await router.replace(agentEditorPath(currentAgent))
   }
 }
@@ -124,6 +125,15 @@ watch(() => route.name, () => {
             · 草稿 v{{ agent.draftVersion }}
           </small>
         </div>
+        <RouterLink
+          class="agent-layout__channel-link"
+          :to="`/workbench/agents/${agent.id}/channels`"
+          title="渠道管理"
+          aria-label="渠道管理"
+          data-testid="agent-nav-channels"
+        >
+          <RadioTower :size="16" />
+        </RouterLink>
       </header>
 
       <nav
@@ -185,12 +195,28 @@ watch(() => route.name, () => {
   grid-column: 1 / -1;
   min-width: 0;
   display: grid;
-  grid-template-columns: 34px 36px minmax(0, 1fr);
+  grid-template-columns: 34px 36px minmax(0, 1fr) 34px;
   align-items: center;
   gap: 9px;
   padding: 0 16px;
   background: #ffffff;
   border-bottom: 1px solid var(--color-line);
+}
+
+.agent-layout__channel-link {
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  color: #596579;
+  background: #ffffff;
+  border: 1px solid var(--color-line);
+  border-radius: 6px;
+}
+
+.agent-layout__channel-link.router-link-active {
+  color: var(--color-accent-strong);
+  background: var(--color-accent-soft);
 }
 
 .agent-layout__back,

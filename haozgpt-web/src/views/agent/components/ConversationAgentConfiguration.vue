@@ -3,18 +3,51 @@ import { computed, reactive, ref, watch } from 'vue'
 import {
   Bot,
   Database,
+  GitBranch,
   LoaderCircle,
   MessageSquareText,
   Plus,
   Save,
   Sparkles,
   Trash2,
+  Wrench,
 } from '@lucide/vue'
 import { apiErrorMessage, apiRequest } from '../../../api'
+import IntentRouteConfiguration from './IntentRouteConfiguration.vue'
 
 interface SelectionOption {
   id: number
   name: string
+}
+
+interface ToolOption extends SelectionOption {
+  status?: string
+  riskLevel?: string
+  defaultConfirmationPolicy?: string
+}
+
+interface KnowledgeBinding {
+  knowledgeBaseId: number
+  enabled: boolean
+  weight: number
+  priority: number
+  filterExpression: unknown
+}
+
+interface KnowledgeBindingForm extends Omit<KnowledgeBinding, 'filterExpression'> {
+  filterExpression: string
+}
+
+interface ToolBinding {
+  toolId: number
+  confirmationPolicy: 'INHERIT' | 'NONE' | 'EACH_CALL'
+  toolOrder: number
+}
+
+interface AgentCapabilityView {
+  toolIds: number[]
+  tools: ToolBinding[]
+  skillIds: number[]
 }
 
 interface ConversationAgentDraft {
@@ -34,6 +67,19 @@ interface ConversationAgentDraft {
   citationTokenBudget: number
   rerankModelConfigId?: number | null
   queryOptimization: boolean
+  enabled?: boolean
+  avatarStorageType?: string | null
+  avatarBucket?: string | null
+  avatarObjectKey?: string | null
+  temperature?: number
+  contextMessageCount?: number
+  topK?: number | null
+  sortStrategy?: string
+  knowledgeBindings?: KnowledgeBinding[]
+  intentRoutingEnabled?: boolean
+  intentModelConfigId?: number | null
+  fallbackPolicy?: string
+  fallbackMessage?: string | null
   updatedAt?: string
 }
 
@@ -50,6 +96,20 @@ interface ConversationFormSnapshot {
   citationTokenBudget: number
   rerankModelConfigId: number | null
   queryOptimization: boolean
+  avatarStorageType: string
+  avatarBucket: string
+  avatarObjectKey: string
+  temperature: number
+  contextMessageCount: number
+  topK: number | null
+  sortStrategy: string
+  knowledgeBindings: KnowledgeBindingForm[]
+  intentRoutingEnabled: boolean
+  intentModelConfigId: number | null
+  fallbackPolicy: string
+  fallbackMessage: string
+  toolBindings: ToolBinding[]
+  skillIds: number[]
 }
 
 const props = defineProps<{
@@ -57,6 +117,8 @@ const props = defineProps<{
   models: SelectionOption[]
   rerankModels: SelectionOption[]
   knowledgeBases: SelectionOption[]
+  tools: ToolOption[]
+  capabilities: AgentCapabilityView
 }>()
 
 const emit = defineEmits<{
@@ -84,6 +146,20 @@ const form = reactive<ConversationFormSnapshot>({
   citationTokenBudget: 3000,
   rerankModelConfigId: null,
   queryOptimization: false,
+  avatarStorageType: '',
+  avatarBucket: '',
+  avatarObjectKey: '',
+  temperature: 0.3,
+  contextMessageCount: 8,
+  topK: null,
+  sortStrategy: 'SCORE',
+  knowledgeBindings: [],
+  intentRoutingEnabled: false,
+  intentModelConfigId: null,
+  fallbackPolicy: 'KNOWLEDGE_FIRST',
+  fallbackMessage: '',
+  toolBindings: [],
+  skillIds: [],
 })
 
 const hasKnowledgeBases = computed(() => form.knowledgeBaseIds.length > 0)
@@ -96,6 +172,25 @@ const isDirty = computed(() => selectionKey(currentSnapshot()) !== baseline.valu
  * @return 可编辑快照
  */
 function snapshotFromDraft(draft: ConversationAgentDraft): ConversationFormSnapshot {
+  const knowledgeBindings = draft.knowledgeBindings?.length
+    ? draft.knowledgeBindings.map(binding => ({
+        ...binding,
+        filterExpression: JSON.stringify(binding.filterExpression ?? {}, null, 2),
+      }))
+    : draft.knowledgeBaseIds.map(knowledgeBaseId => ({
+        knowledgeBaseId,
+        enabled: true,
+        weight: 1,
+        priority: 0,
+        filterExpression: '{}',
+      }))
+  const capabilityTools = props.capabilities.tools?.length
+    ? props.capabilities.tools
+    : props.capabilities.toolIds.map((toolId, toolOrder) => ({
+        toolId,
+        confirmationPolicy: 'INHERIT' as const,
+        toolOrder,
+      }))
   return {
     name: draft.name,
     description: draft.description ?? '',
@@ -109,6 +204,20 @@ function snapshotFromDraft(draft: ConversationAgentDraft): ConversationFormSnaps
     citationTokenBudget: draft.citationTokenBudget || 3000,
     rerankModelConfigId: draft.rerankModelConfigId ?? null,
     queryOptimization: draft.queryOptimization,
+    avatarStorageType: draft.avatarStorageType ?? '',
+    avatarBucket: draft.avatarBucket ?? '',
+    avatarObjectKey: draft.avatarObjectKey ?? '',
+    temperature: draft.temperature ?? 0.3,
+    contextMessageCount: draft.contextMessageCount ?? 8,
+    topK: draft.topK ?? null,
+    sortStrategy: draft.sortStrategy || 'SCORE',
+    knowledgeBindings,
+    intentRoutingEnabled: draft.intentRoutingEnabled ?? false,
+    intentModelConfigId: draft.intentModelConfigId ?? null,
+    fallbackPolicy: draft.fallbackPolicy || 'KNOWLEDGE_FIRST',
+    fallbackMessage: draft.fallbackMessage ?? '',
+    toolBindings: capabilityTools.map(binding => ({ ...binding })),
+    skillIds: [...(props.capabilities.skillIds ?? [])],
   }
 }
 
@@ -131,6 +240,20 @@ function currentSnapshot(): ConversationFormSnapshot {
     citationTokenBudget: form.citationTokenBudget,
     rerankModelConfigId: form.rerankModelConfigId,
     queryOptimization: form.queryOptimization,
+    avatarStorageType: form.avatarStorageType,
+    avatarBucket: form.avatarBucket,
+    avatarObjectKey: form.avatarObjectKey,
+    temperature: form.temperature,
+    contextMessageCount: form.contextMessageCount,
+    topK: form.topK,
+    sortStrategy: form.sortStrategy,
+    knowledgeBindings: form.knowledgeBindings.map(binding => ({ ...binding })),
+    intentRoutingEnabled: form.intentRoutingEnabled,
+    intentModelConfigId: form.intentModelConfigId,
+    fallbackPolicy: form.fallbackPolicy,
+    fallbackMessage: form.fallbackMessage,
+    toolBindings: form.toolBindings.map(binding => ({ ...binding })),
+    skillIds: [...form.skillIds],
   }
 }
 
@@ -144,6 +267,11 @@ function selectionKey(snapshot: ConversationFormSnapshot): string {
   return JSON.stringify({
     ...snapshot,
     knowledgeBaseIds: [...snapshot.knowledgeBaseIds].sort((left, right) => left - right),
+    knowledgeBindings: [...snapshot.knowledgeBindings]
+      .sort((left, right) => left.knowledgeBaseId - right.knowledgeBaseId),
+    toolBindings: [...snapshot.toolBindings]
+      .sort((left, right) => left.toolId - right.toolId),
+    skillIds: [...snapshot.skillIds].sort((left, right) => left - right),
   })
 }
 
@@ -165,14 +293,59 @@ function resetForm(draft: ConversationAgentDraft): void {
  * @param snapshot 表单快照
  * @return 保存请求
  */
-function requestBody(snapshot: ConversationFormSnapshot): ConversationFormSnapshot {
+function requestBody(snapshot: ConversationFormSnapshot): Record<string, unknown> {
   return {
-    ...snapshot,
     name: snapshot.name.trim(),
     description: snapshot.description.trim(),
+    modelConfigId: snapshot.modelConfigId,
     systemPrompt: snapshot.systemPrompt.trim(),
+    knowledgeBaseIds: [...snapshot.knowledgeBaseIds],
     openingMessage: snapshot.openingMessage.trim(),
     suggestedQuestions: snapshot.suggestedQuestions.map(question => question.trim()),
+    retrievalMode: snapshot.retrievalMode,
+    minimumRelevance: snapshot.minimumRelevance,
+    citationTokenBudget: snapshot.citationTokenBudget,
+    rerankModelConfigId: snapshot.rerankModelConfigId,
+    queryOptimization: snapshot.queryOptimization,
+    avatarStorageType: snapshot.avatarStorageType.trim() || null,
+    avatarBucket: snapshot.avatarBucket.trim() || null,
+    avatarObjectKey: snapshot.avatarObjectKey.trim() || null,
+    temperature: snapshot.temperature,
+    contextMessageCount: snapshot.contextMessageCount,
+    topK: snapshot.topK,
+    sortStrategy: snapshot.sortStrategy,
+    knowledgeBindings: snapshot.knowledgeBindings.map(binding => ({
+      knowledgeBaseId: binding.knowledgeBaseId,
+      enabled: binding.enabled,
+      weight: binding.weight,
+      priority: binding.priority,
+      filterExpression: parseJsonObject(binding.filterExpression, '知识库过滤条件'),
+    })),
+    intentRoutingEnabled: snapshot.intentRoutingEnabled,
+    intentModelConfigId: snapshot.intentRoutingEnabled
+      ? snapshot.intentModelConfigId
+      : null,
+    fallbackPolicy: snapshot.fallbackPolicy,
+    fallbackMessage: snapshot.fallbackMessage.trim() || null,
+  }
+}
+
+/**
+ * 解析必须为对象的 JSON 文本。
+ *
+ * @param value JSON 文本
+ * @param fieldName 字段名称
+ * @return JSON 对象
+ */
+function parseJsonObject(value: string, fieldName: string): Record<string, unknown> {
+  try {
+    const parsed = JSON.parse(value || '{}') as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error()
+    }
+    return parsed as Record<string, unknown>
+  } catch {
+    throw new Error(`${fieldName}必须是 JSON 对象`)
   }
 }
 
@@ -186,7 +359,18 @@ async function save(): Promise<ConversationAgentDraft | undefined> {
     return activeSave
   }
   const editingKeyAtSubmit = selectionKey(currentSnapshot())
-  const submitted = requestBody(currentSnapshot())
+  let submitted: Record<string, unknown>
+  try {
+    submitted = requestBody(currentSnapshot())
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : '配置格式无效'
+    return undefined
+  }
+  const submittedCapabilities = {
+    toolIds: form.toolBindings.map(binding => binding.toolId),
+    tools: form.toolBindings.map(binding => ({ ...binding })),
+    skillIds: [...form.skillIds],
+  }
   const request = (async (): Promise<ConversationAgentDraft | undefined> => {
     isSaving.value = true
     emit('saving', true)
@@ -200,7 +384,16 @@ async function save(): Promise<ConversationAgentDraft | undefined> {
           body: JSON.stringify(submitted),
         },
       )
+      await apiRequest<AgentCapabilityView>(
+        `/api/admin/v1/agents/${props.draft.id}/capabilities`,
+        {
+          method: 'PUT',
+          body: JSON.stringify(submittedCapabilities),
+        },
+      )
       const savedSnapshot = snapshotFromDraft(savedDraft)
+      savedSnapshot.toolBindings = submittedCapabilities.tools
+      savedSnapshot.skillIds = submittedCapabilities.skillIds
       baseline.value = selectionKey(savedSnapshot)
       if (selectionKey(currentSnapshot()) === editingKeyAtSubmit) {
         Object.assign(form, savedSnapshot)
@@ -219,6 +412,98 @@ async function save(): Promise<ConversationAgentDraft | undefined> {
   })()
   activeSave = request
   return request
+}
+
+/**
+ * 读取指定知识库的高级绑定。
+ *
+ * @param knowledgeBaseId 知识库主键
+ * @return 绑定表单
+ */
+function knowledgeBinding(knowledgeBaseId: number): KnowledgeBindingForm | undefined {
+  return form.knowledgeBindings.find(binding => binding.knowledgeBaseId === knowledgeBaseId)
+}
+
+/**
+ * 根据勾选状态增删知识库绑定。
+ *
+ * @param knowledgeBaseId 知识库主键
+ * @param event 勾选事件
+ */
+function toggleKnowledgeBase(knowledgeBaseId: number, event: Event): void {
+  const checked = (event.target as HTMLInputElement).checked
+  if (checked) {
+    if (!form.knowledgeBaseIds.includes(knowledgeBaseId)) {
+      form.knowledgeBaseIds.push(knowledgeBaseId)
+    }
+    if (!knowledgeBinding(knowledgeBaseId)) {
+      form.knowledgeBindings.push({
+        knowledgeBaseId,
+        enabled: true,
+        weight: 1,
+        priority: 0,
+        filterExpression: '{}',
+      })
+    }
+    return
+  }
+  form.knowledgeBaseIds = form.knowledgeBaseIds.filter(id => id !== knowledgeBaseId)
+  form.knowledgeBindings = form.knowledgeBindings
+    .filter(binding => binding.knowledgeBaseId !== knowledgeBaseId)
+}
+
+/**
+ * 判断工具是否已绑定。
+ *
+ * @param toolId 工具主键
+ * @return 是否已绑定
+ */
+function toolSelected(toolId: number): boolean {
+  return form.toolBindings.some(binding => binding.toolId === toolId)
+}
+
+/**
+ * 根据勾选状态增删工具绑定。
+ *
+ * @param toolId 工具主键
+ * @param event 勾选事件
+ */
+function toggleTool(toolId: number, event: Event): void {
+  const checked = (event.target as HTMLInputElement).checked
+  if (checked) {
+    if (!toolSelected(toolId)) {
+      form.toolBindings.push({
+        toolId,
+        confirmationPolicy: 'INHERIT',
+        toolOrder: form.toolBindings.length,
+      })
+    }
+    return
+  }
+  form.toolBindings = form.toolBindings
+    .filter(binding => binding.toolId !== toolId)
+    .map((binding, toolOrder) => ({ ...binding, toolOrder }))
+}
+
+/**
+ * 读取知识库名称。
+ *
+ * @param knowledgeBaseId 知识库主键
+ * @return 知识库名称
+ */
+function knowledgeBaseName(knowledgeBaseId: number): string {
+  return props.knowledgeBases.find(item => item.id === knowledgeBaseId)?.name
+    ?? `知识库 #${knowledgeBaseId}`
+}
+
+/**
+ * 读取工具名称。
+ *
+ * @param toolId 工具主键
+ * @return 工具名称
+ */
+function toolName(toolId: number): string {
+  return props.tools.find(item => item.id === toolId)?.name ?? `工具 #${toolId}`
 }
 
 /**
@@ -290,6 +575,33 @@ defineExpose({
             maxlength="500"
           />
         </label>
+        <label>
+          <span>头像存储类型</span>
+          <input
+            v-model="form.avatarStorageType"
+            name="conversationAvatarStorageType"
+            maxlength="16"
+            placeholder="MINIO"
+          />
+        </label>
+        <label>
+          <span>头像 Bucket</span>
+          <input
+            v-model="form.avatarBucket"
+            name="conversationAvatarBucket"
+            maxlength="128"
+            placeholder="haozgpt"
+          />
+        </label>
+        <label class="wide">
+          <span>头像对象 Key</span>
+          <input
+            v-model="form.avatarObjectKey"
+            name="conversationAvatarObjectKey"
+            maxlength="512"
+            placeholder="avatars/agent.png"
+          />
+        </label>
       </div>
     </section>
 
@@ -303,6 +615,29 @@ defineExpose({
               {{ model.name }}
             </option>
           </select>
+        </label>
+        <label>
+          <span>温度</span>
+          <input
+            v-model.number="form.temperature"
+            name="conversationTemperature"
+            type="number"
+            min="0"
+            max="2"
+            step="0.1"
+            required
+          />
+        </label>
+        <label>
+          <span>上下文消息数</span>
+          <input
+            v-model.number="form.contextMessageCount"
+            name="conversationContextMessageCount"
+            type="number"
+            min="0"
+            max="100"
+            required
+          />
         </label>
         <label class="wide">
           <span>系统提示词</span>
@@ -321,10 +656,11 @@ defineExpose({
       <div v-if="knowledgeBases.length" class="knowledge-options">
         <label v-for="knowledgeBase in knowledgeBases" :key="knowledgeBase.id">
           <input
-            v-model="form.knowledgeBaseIds"
             type="checkbox"
             name="conversationKnowledgeBaseIds"
             :value="knowledgeBase.id"
+            :checked="form.knowledgeBaseIds.includes(knowledgeBase.id)"
+            @change="toggleKnowledgeBase(knowledgeBase.id, $event)"
           />
           <span>{{ knowledgeBase.name }}</span>
         </label>
@@ -368,6 +704,24 @@ defineExpose({
           />
         </label>
         <label>
+          <span>TopK</span>
+          <input
+            v-model.number="form.topK"
+            name="conversationTopK"
+            type="number"
+            min="1"
+            max="100"
+            placeholder="沿用默认值"
+          />
+        </label>
+        <label>
+          <span>多知识库排序</span>
+          <select v-model="form.sortStrategy" name="conversationSortStrategy">
+            <option value="SCORE">按相关度</option>
+            <option value="PRIORITY_WEIGHTED">按优先级与权重</option>
+          </select>
+        </label>
+        <label>
           <span>重排模型</span>
           <select
             name="conversationRerankModelConfigId"
@@ -389,7 +743,142 @@ defineExpose({
           <span>优化用户检索问题</span>
         </label>
       </div>
+      <div v-if="hasKnowledgeBases" class="binding-list">
+        <article
+          v-for="binding in form.knowledgeBindings"
+          :key="binding.knowledgeBaseId"
+          class="binding-row"
+        >
+          <header>
+            <strong>{{ knowledgeBaseName(binding.knowledgeBaseId) }}</strong>
+            <label class="configuration-toggle">
+              <input v-model="binding.enabled" type="checkbox" />
+              <span>参与检索</span>
+            </label>
+          </header>
+          <div class="configuration-grid">
+            <label>
+              <span>权重</span>
+              <input
+                v-model.number="binding.weight"
+                :name="`knowledgeWeight-${binding.knowledgeBaseId}`"
+                type="number"
+                min="0.0001"
+                max="100"
+                step="0.0001"
+                required
+              />
+            </label>
+            <label>
+              <span>优先级</span>
+              <input
+                v-model.number="binding.priority"
+                :name="`knowledgePriority-${binding.knowledgeBaseId}`"
+                type="number"
+                required
+              />
+            </label>
+            <label class="wide">
+              <span>过滤条件 JSON</span>
+              <textarea
+                v-model="binding.filterExpression"
+                :name="`knowledgeFilter-${binding.knowledgeBaseId}`"
+                rows="3"
+              />
+            </label>
+          </div>
+        </article>
+      </div>
       <p v-else class="configuration-hint">未绑定知识库时按纯模型对话运行。</p>
+    </section>
+
+    <section>
+      <header><GitBranch :size="16" /><strong>意图与兜底</strong></header>
+      <div class="configuration-grid">
+        <label class="configuration-toggle">
+          <input
+            v-model="form.intentRoutingEnabled"
+            name="conversationIntentRoutingEnabled"
+            type="checkbox"
+          />
+          <span>启用意图识别与问答路由</span>
+        </label>
+        <label v-if="form.intentRoutingEnabled">
+          <span>意图识别模型</span>
+          <select
+            v-model="form.intentModelConfigId"
+            name="conversationIntentModelConfigId"
+          >
+            <option :value="null">使用对话模型</option>
+            <option v-for="model in models" :key="model.id" :value="model.id">
+              {{ model.name }}
+            </option>
+          </select>
+        </label>
+        <label>
+          <span>知识未命中策略</span>
+          <select v-model="form.fallbackPolicy" name="conversationFallbackPolicy">
+            <option value="STRICT_KNOWLEDGE">严格知识库拒答</option>
+            <option value="KNOWLEDGE_FIRST">知识优先，模型辅助</option>
+            <option value="MODEL_FALLBACK">无命中时模型兜底</option>
+          </select>
+        </label>
+        <label class="wide">
+          <span>兜底话术</span>
+          <textarea
+            v-model="form.fallbackMessage"
+            name="conversationFallbackMessage"
+            rows="3"
+            maxlength="2000"
+          />
+        </label>
+      </div>
+      <IntentRouteConfiguration
+        v-if="form.intentRoutingEnabled"
+        :agent-id="draft.id"
+      />
+    </section>
+
+    <section>
+      <header><Wrench :size="16" /><strong>工具调用</strong></header>
+      <div v-if="tools.length" class="knowledge-options">
+        <label v-for="tool in tools" :key="tool.id">
+          <input
+            type="checkbox"
+            :checked="toolSelected(tool.id)"
+            :disabled="tool.status === 'DISABLED' && !toolSelected(tool.id)"
+            @change="toggleTool(tool.id, $event)"
+          />
+          <span>
+            {{ tool.name }}
+            <small v-if="tool.riskLevel">{{ tool.riskLevel }}</small>
+          </span>
+        </label>
+      </div>
+      <p v-else class="configuration-hint">当前没有可绑定工具。</p>
+      <div v-if="form.toolBindings.length" class="binding-list">
+        <article
+          v-for="binding in form.toolBindings"
+          :key="binding.toolId"
+          class="binding-row binding-row--tool"
+        >
+          <strong>{{ toolName(binding.toolId) }}</strong>
+          <label>
+            <span>人工确认策略</span>
+            <select
+              v-model="binding.confirmationPolicy"
+              :name="`toolConfirmationPolicy-${binding.toolId}`"
+            >
+              <option value="INHERIT">继承工具默认策略</option>
+              <option value="NONE">无需确认</option>
+              <option value="EACH_CALL">每次调用确认</option>
+            </select>
+          </label>
+        </article>
+      </div>
+      <p class="configuration-hint">
+        高风险工具建议保留“每次调用确认”，调试时会显示同意或拒绝操作。
+      </p>
     </section>
 
     <section>
@@ -480,6 +969,51 @@ defineExpose({
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
+}
+
+.binding-list {
+  display: grid;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.binding-row {
+  padding: 10px;
+  background: #f7f9fc;
+  border: 1px solid #e2e7ee;
+  border-radius: 6px;
+}
+
+.binding-row > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 9px;
+}
+
+.binding-row > header strong,
+.binding-row--tool > strong {
+  color: #3f4b5d;
+  font-size: 9px;
+}
+
+.binding-row--tool {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(150px, 0.8fr);
+  align-items: center;
+  gap: 10px;
+}
+
+.binding-row--tool label {
+  display: grid;
+  gap: 5px;
+}
+
+.knowledge-options small {
+  margin-left: 4px;
+  color: #9a641f;
+  font-size: 7px;
 }
 
 .configuration-grid label,
@@ -647,6 +1181,10 @@ defineExpose({
 
   .configuration-grid .wide {
     grid-column: auto;
+  }
+
+  .binding-row--tool {
+    grid-template-columns: 1fr;
   }
 }
 </style>

@@ -21,6 +21,8 @@ import com.haozgpt.module.knowledge.repository.KnowledgeImportRepository.Preview
 import com.haozgpt.module.knowledge.repository.KnowledgeRepository;
 import com.haozgpt.module.knowledge.repository.KnowledgeRepository.KnowledgeBaseRecord;
 import com.haozgpt.module.system.api.CurrentAdministratorApi;
+import com.haozgpt.module.system.api.ExternalServiceConfigurationApi;
+import com.haozgpt.module.system.api.ExternalServiceConfigurationSnapshot;
 import com.haozgpt.module.system.api.ModelRuntimeConfiguration;
 import com.haozgpt.module.system.api.ModelRuntimeConfigurationService;
 import com.haozgpt.storage.core.exception.ObjectStorageErrorCode;
@@ -61,6 +63,8 @@ class KnowledgeImportServiceTest {
             org.mockito.Mockito.mock(CurrentAdministratorApi.class);
     private final ModelRuntimeConfigurationService modelConfigurationService =
             org.mockito.Mockito.mock(ModelRuntimeConfigurationService.class);
+    private final ExternalServiceConfigurationApi externalServiceConfigurationApi =
+            org.mockito.Mockito.mock(ExternalServiceConfigurationApi.class);
     private final KnowledgeImportService service = new KnowledgeImportService(
             importRepository,
             knowledgeRepository,
@@ -68,6 +72,7 @@ class KnowledgeImportServiceTest {
             new DocumentUploadValidator(),
             currentAdministratorApi,
             modelConfigurationService,
+            externalServiceConfigurationApi,
             JsonMapper.builder().build(),
             24);
 
@@ -248,6 +253,90 @@ class KnowledgeImportServiceTest {
                 .contains("\"delimiters\":[\"。\",\".\"]");
         assertThat(result.processingMode()).isEqualTo("QA");
         assertThat(result.qaModelConfigId()).isEqualTo(9L);
+    }
+
+    /**
+     * 验证 MinerU 选择保存固定非敏感快照和回退策略。
+     */
+    @Test
+    void savesPinnedMineruParserSelectionWithoutCredential() {
+        ImportBatchRecord initial = batch("DRAFT", futureExpiry(), 0L);
+        ExternalServiceConfigurationSnapshot snapshot =
+                new ExternalServiceConfigurationSnapshot(
+                        41L,
+                        "文档解析",
+                        "MINERU",
+                        "GENERIC_HTTP",
+                        "https://parser.example.com",
+                        1,
+                        Map.of(
+                                "parsePath", "/parse",
+                                "maxResponseBytes", 2048));
+        ImportBatchRecord updated = new ImportBatchRecord(
+                BATCH_ID,
+                KNOWLEDGE_BASE_ID,
+                OWNER_ID,
+                "CONFIGURED",
+                "CHUNK",
+                "PARAGRAPH",
+                "{\"maxTokens\":600,\"overlapTokens\":60,\"delimiters\":[]}",
+                null,
+                1L,
+                null,
+                null,
+                futureExpiry(),
+                null,
+                NOW,
+                NOW.plusSeconds(10),
+                "MINERU",
+                41L,
+                "LOCAL",
+                """
+                {"id":41,"name":"文档解析","serviceType":"MINERU",
+                 "providerCode":"GENERIC_HTTP","baseUrl":"https://parser.example.com",
+                 "configSchemaVersion":1,
+                 "config":{"parsePath":"/parse","maxResponseBytes":2048}}
+                """);
+        when(currentAdministratorApi.currentAdministratorId()).thenReturn(OWNER_ID);
+        when(importRepository.findOwnedBatch(BATCH_ID, OWNER_ID))
+                .thenReturn(Optional.of(initial))
+                .thenReturn(Optional.of(updated));
+        when(importRepository.findFiles(BATCH_ID)).thenReturn(List.of());
+        when(externalServiceConfigurationApi.snapshot(41L, "MINERU"))
+                .thenReturn(snapshot);
+
+        var result = service.saveParameters(
+                BATCH_ID,
+                new KnowledgeImportService.ImportParametersCommand(
+                        "CHUNK",
+                        "PARAGRAPH",
+                        600,
+                        60,
+                        "",
+                        null,
+                        "MINERU",
+                        41L,
+                        "LOCAL"));
+
+        ArgumentCaptor<String> snapshotCaptor = ArgumentCaptor.forClass(String.class);
+        verify(importRepository).updateParameters(
+                eq(BATCH_ID),
+                eq("CHUNK"),
+                eq("PARAGRAPH"),
+                anyString(),
+                eq(null),
+                eq("MINERU"),
+                eq(41L),
+                eq("LOCAL"),
+                snapshotCaptor.capture());
+        assertThat(snapshotCaptor.getValue())
+                .contains("\"providerCode\":\"GENERIC_HTTP\"")
+                .contains("\"baseUrl\":\"https://parser.example.com\"")
+                .doesNotContainIgnoringCase("credential")
+                .doesNotContain("secret");
+        assertThat(result.parserType()).isEqualTo("MINERU");
+        assertThat(result.parserServiceConfigId()).isEqualTo(41L);
+        assertThat(result.parserFallbackPolicy()).isEqualTo("LOCAL");
     }
 
     /**

@@ -12,7 +12,9 @@ import com.haozgpt.module.knowledge.document.Cl100kTokenCounter;
 import com.haozgpt.module.knowledge.document.DocumentChunk;
 import com.haozgpt.module.knowledge.document.DocumentChunkingRequest;
 import com.haozgpt.module.knowledge.document.DocumentChunkingService;
+import com.haozgpt.module.knowledge.document.DocumentParserRouter;
 import com.haozgpt.module.knowledge.document.DocumentTextExtractor;
+import com.haozgpt.module.knowledge.document.LocalDocumentParserAdapter;
 import com.haozgpt.module.knowledge.document.ParsedBlock;
 import com.haozgpt.module.knowledge.document.ParsedDocument;
 import com.haozgpt.module.knowledge.repository.KnowledgeImportJobRepository;
@@ -21,6 +23,7 @@ import com.haozgpt.module.knowledge.repository.KnowledgeImportRepository;
 import com.haozgpt.module.knowledge.repository.KnowledgeImportRepository.ImportBatchRecord;
 import com.haozgpt.module.knowledge.repository.KnowledgeImportRepository.ImportFileRecord;
 import com.haozgpt.module.knowledge.repository.KnowledgeImportRepository.PreviewItemDraft;
+import com.haozgpt.module.system.api.ExternalServiceConfigurationApi;
 import com.haozgpt.storage.core.port.ObjectStorage;
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
@@ -39,6 +42,9 @@ class KnowledgePreviewProcessorTest {
             mock(KnowledgeImportJobRepository.class);
     private final ObjectStorage objectStorage = mock(ObjectStorage.class);
     private final DocumentTextExtractor textExtractor = mock(DocumentTextExtractor.class);
+    private final DocumentParserRouter parserRouter = new DocumentParserRouter(
+            List.of(new LocalDocumentParserAdapter(textExtractor)),
+            mock(ExternalServiceConfigurationApi.class));
     private final DocumentChunkingService chunkingService =
             mock(DocumentChunkingService.class);
     private final KnowledgeQaExtractor qaExtractor = mock(KnowledgeQaExtractor.class);
@@ -46,7 +52,7 @@ class KnowledgePreviewProcessorTest {
             importRepository,
             jobRepository,
             objectStorage,
-            textExtractor,
+            parserRouter,
             chunkingService,
             qaExtractor,
             new Cl100kTokenCounter(),

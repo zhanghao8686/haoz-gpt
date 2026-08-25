@@ -212,6 +212,170 @@ describe('门户正式会话', () => {
       .toContain('run-transparency--open')
   })
 
+  it('上传语音使用 multipart 运行，并在刷新后播放输入和输出附件', async () => {
+    fetchMock
+      .mockResolvedValueOnce(response(200, conversation()))
+      .mockResolvedValueOnce(sseResponse([
+        'event: run_started\ndata: {"runId":61,"workflowVersion":3}\n\n',
+        'event: run_completed\ndata: {"runId":61,"durationMs":420,"finalOutput":{"output":"退款说明"}}\n\n',
+      ]))
+      .mockResolvedValueOnce(response(200, conversation([
+        {
+          id: 11,
+          role: 'USER',
+          content: '如何退款？',
+          citations: [],
+          audioAttachments: [{
+            id: 91,
+            attachmentType: 'AUDIO_INPUT',
+            contentType: 'audio/webm',
+            contentSize: 5,
+            durationMs: 1200,
+            downloadUrl: '/api/admin/v1/portal/conversations/19/attachments/91',
+          }],
+        },
+        {
+          id: 12,
+          role: 'ASSISTANT',
+          content: '退款说明',
+          runId: 61,
+          citations: [],
+          audioAttachments: [{
+            id: 92,
+            attachmentType: 'AUDIO_OUTPUT',
+            contentType: 'audio/mpeg',
+            contentSize: 8,
+            durationMs: 800,
+            downloadUrl: '/api/admin/v1/portal/conversations/19/attachments/92',
+          }],
+        },
+      ])))
+      .mockResolvedValueOnce(response(200, { items: [] }))
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{
+        path: '/portal/chats/:conversationId',
+        component: PortalChatView,
+      }],
+    })
+    await router.push('/portal/chats/19')
+    const wrapper = mount(PortalChatView, {
+      global: { plugins: [router] },
+    })
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="chat-voice-record-button"]').exists()).toBe(true)
+    const audioFile = new File(['voice'], 'question.webm', { type: 'audio/webm' })
+    const input = wrapper.get('[data-testid="chat-voice-file-input"]')
+    Object.defineProperty(input.element, 'files', {
+      configurable: true,
+      value: [audioFile],
+    })
+    await input.trigger('change')
+    await flushPromises()
+    await flushPromises()
+
+    const voiceCall = fetchMock.mock.calls.find(([path]) =>
+      String(path).endsWith('/voice-runs'))
+    expect(voiceCall?.[1]?.body).toBeInstanceOf(FormData)
+    expect((voiceCall?.[1]?.body as FormData).get('audio')).toBe(audioFile)
+    expect(new Headers(voiceCall?.[1]?.headers).has('Content-Type')).toBe(false)
+    expect(wrapper.text()).toContain('如何退款？')
+    expect(wrapper.text()).toContain('退款说明')
+    expect(wrapper.findAll('audio')).toHaveLength(2)
+    expect(wrapper.findAll('audio')[0]?.attributes('src'))
+      .toBe('/api/admin/v1/portal/conversations/19/attachments/91')
+    expect(wrapper.findAll('audio')[1]?.attributes('src'))
+      .toBe('/api/admin/v1/portal/conversations/19/attachments/92')
+  })
+
+  it('ASR 失败时展示安全错误且不保留空用户消息', async () => {
+    fetchMock
+      .mockResolvedValueOnce(response(200, conversation()))
+      .mockResolvedValueOnce(response(502, {
+        type: 'urn:haozgpt:problem:speech-recognition-failed',
+        title: '语音识别失败',
+        status: 502,
+        detail: '语音识别服务暂时不可用，请稍后重试',
+        requestId: 'request-asr',
+      }))
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{
+        path: '/portal/chats/:conversationId',
+        component: PortalChatView,
+      }],
+    })
+    await router.push('/portal/chats/19')
+    const wrapper = mount(PortalChatView, {
+      global: { plugins: [router] },
+    })
+    await flushPromises()
+
+    const input = wrapper.get('[data-testid="chat-voice-file-input"]')
+    Object.defineProperty(input.element, 'files', {
+      configurable: true,
+      value: [new File(['voice'], 'question.webm', { type: 'audio/webm' })],
+    })
+    await input.trigger('change')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('语音识别服务暂时不可用，请稍后重试')
+    expect(wrapper.findAll('.chat-message--user')).toHaveLength(0)
+  })
+
+  it('语音运行停止后刷新会话以恢复已落库的部分回答', async () => {
+    fetchMock
+      .mockResolvedValueOnce(response(200, conversation()))
+      .mockResolvedValueOnce(sseResponse([
+        'event: text_delta\ndata: {"delta":"已生成部分回答"}\n\n',
+        'event: run_cancelled\ndata: {"runId":62,"durationMs":260}\n\n',
+      ]))
+      .mockResolvedValueOnce(response(200, conversation([
+        {
+          id: 11,
+          role: 'USER',
+          content: '如何退款？',
+          citations: [],
+        },
+        {
+          id: 12,
+          role: 'ASSISTANT',
+          content: '已生成部分回答',
+          runId: 62,
+          status: 'stopped',
+          citations: [],
+        },
+      ])))
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{
+        path: '/portal/chats/:conversationId',
+        component: PortalChatView,
+      }],
+    })
+    await router.push('/portal/chats/19')
+    const wrapper = mount(PortalChatView, {
+      global: { plugins: [router] },
+    })
+    await flushPromises()
+
+    const input = wrapper.get('[data-testid="chat-voice-file-input"]')
+    Object.defineProperty(input.element, 'files', {
+      configurable: true,
+      value: [new File(['voice'], 'question.webm', { type: 'audio/webm' })],
+    })
+    await input.trigger('change')
+    await flushPromises()
+    await flushPromises()
+
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+    expect(fetchMock.mock.calls[2]?.[0])
+      .toBe('/api/admin/v1/portal/conversations/19')
+    expect(wrapper.text()).toContain('已生成部分回答')
+    expect(wrapper.text()).toContain('已停止生成')
+  })
+
   it('初次打开历史会话时恢复运行引用并支持双向定位', async () => {
     fetchMock.mockResolvedValueOnce(response(200, conversation([{
       id: 8,

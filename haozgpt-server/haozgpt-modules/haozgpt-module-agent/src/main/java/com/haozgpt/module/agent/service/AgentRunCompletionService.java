@@ -1,10 +1,14 @@
 package com.haozgpt.module.agent.service;
 
 import com.haozgpt.module.agent.repository.AgentRunRepository;
+import com.haozgpt.module.agent.repository.ChannelReplyDeliveryRepository;
+import com.haozgpt.module.agent.repository.entity.AgentConversationEntity;
 import com.haozgpt.module.agent.repository.entity.AgentMessageEntity;
 import com.haozgpt.module.agent.repository.mapper.AgentConversationMapper;
 import com.haozgpt.module.agent.repository.mapper.AgentMessageMapper;
 import java.util.List;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -19,10 +23,14 @@ public class AgentRunCompletionService {
     private static final int MAX_MESSAGE_CHARACTERS = 20000;
     private static final String EMPTY_ANSWER = "本次运行没有返回内容";
     private static final String STOPPED_ANSWER = "生成已停止";
+    private static final Logger LOGGER =
+            LoggerFactory.getLogger(AgentRunCompletionService.class);
 
     private final AgentRunRepository runRepository;
     private final AgentConversationMapper conversationMapper;
     private final AgentMessageMapper messageMapper;
+    private final ChannelReplyDeliveryRepository deliveryRepository;
+    private final SpeechMessageAttachmentService speechMessageAttachmentService;
     private final ObjectMapper objectMapper;
 
     /**
@@ -31,16 +39,22 @@ public class AgentRunCompletionService {
      * @param runRepository 运行仓储
      * @param conversationMapper 会话 Mapper
      * @param messageMapper 消息 Mapper
+     * @param deliveryRepository 官方回复任务仓储
+     * @param speechMessageAttachmentService 语音消息附件服务
      * @param objectMapper JSON 编解码器
      */
     public AgentRunCompletionService(
             AgentRunRepository runRepository,
             AgentConversationMapper conversationMapper,
             AgentMessageMapper messageMapper,
+            ChannelReplyDeliveryRepository deliveryRepository,
+            SpeechMessageAttachmentService speechMessageAttachmentService,
             ObjectMapper objectMapper) {
         this.runRepository = runRepository;
         this.conversationMapper = conversationMapper;
         this.messageMapper = messageMapper;
+        this.deliveryRepository = deliveryRepository;
+        this.speechMessageAttachmentService = speechMessageAttachmentService;
         this.objectMapper = objectMapper;
     }
 
@@ -64,11 +78,16 @@ public class AgentRunCompletionService {
         if (!runRepository.completeRun(runId, finalOutput, durationMs)) {
             return false;
         }
-        appendAssistantMessage(
+        Long messageId = appendAssistantMessage(
                 conversationId,
                 runId,
                 readableContent(finalOutput, EMPTY_ANSWER),
                 citations);
+        activateDelivery(runId, messageId);
+        createAssistantAudioQuietly(
+                conversationId,
+                messageId,
+                readableContent(finalOutput, EMPTY_ANSWER));
         return true;
     }
 
@@ -101,11 +120,12 @@ public class AgentRunCompletionService {
                 durationMs)) {
             return false;
         }
-        appendAssistantMessage(
+        Long messageId = appendAssistantMessage(
                 conversationId,
                 runId,
                 readableContent(errorSummary, "工作流运行失败"),
                 citations);
+        activateDelivery(runId, messageId);
         return true;
     }
 
@@ -131,11 +151,12 @@ public class AgentRunCompletionService {
         if (!runRepository.cancelRun(runId, failedNodeId, durationMs)) {
             return false;
         }
-        appendAssistantMessage(
+        Long messageId = appendAssistantMessage(
                 conversationId,
                 runId,
                 readableContent(partialOutput, STOPPED_ANSWER),
                 citations);
+        activateDelivery(runId, messageId);
         return true;
     }
 
@@ -146,14 +167,15 @@ public class AgentRunCompletionService {
      * @param runId 运行主键
      * @param content 消息正文
      * @param citations 已脱敏引用
+     * @return 新消息主键；无会话时为空
      */
-    private void appendAssistantMessage(
+    private Long appendAssistantMessage(
             Long conversationId,
             long runId,
             String content,
             List<JsonNode> citations) {
         if (conversationId == null) {
-            return;
+            return null;
         }
         ArrayNode citationArray = objectMapper.createArrayNode();
         citations.forEach(citationArray::add);
@@ -165,6 +187,51 @@ public class AgentRunCompletionService {
         message.setCitations(writeJson(citationArray));
         messageMapper.insert(message);
         conversationMapper.touchConversation(conversationId);
+        return message.getId();
+    }
+
+    /**
+     * 在助手消息存在时激活对应的官方回复任务。
+     *
+     * @param runId 运行主键
+     * @param messageId 助手消息主键
+     */
+    private void activateDelivery(long runId, Long messageId) {
+        if (messageId != null) {
+            deliveryRepository.activate(runId, messageId);
+        }
+    }
+
+    /**
+     * 尽力生成助手音频，任何失败都不能回滚文本回答。
+     *
+     * @param conversationId 会话主键
+     * @param messageId 助手消息主键
+     * @param content 助手文本
+     */
+    private void createAssistantAudioQuietly(
+            Long conversationId,
+            Long messageId,
+            String content) {
+        if (conversationId == null || messageId == null) {
+            return;
+        }
+        AgentConversationEntity conversation =
+                conversationMapper.selectById(conversationId);
+        if (conversation == null
+                || !"PORTAL".equals(conversation.getConversationScope())) {
+            return;
+        }
+        try {
+            speechMessageAttachmentService.createAssistantAudio(
+                    messageId,
+                    content);
+        } catch (RuntimeException exception) {
+            LOGGER.warn(
+                    "助手语音合成失败，文本回答已保留，messageId={}",
+                    messageId,
+                    exception);
+        }
     }
 
     /**

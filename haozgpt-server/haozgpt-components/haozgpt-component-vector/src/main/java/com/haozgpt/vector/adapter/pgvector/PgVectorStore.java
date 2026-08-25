@@ -46,6 +46,10 @@ public final class PgVectorStore implements VectorStore {
             WHERE namespace = ?
               AND scope_id = ?
               AND index_version = ?
+              AND (
+                  CAST(? AS BIGINT[]) IS NULL
+                  OR record_id = ANY(CAST(? AS BIGINT[]))
+              )
             ORDER BY embedding <=> CAST(? AS vector), record_id
             LIMIT ?
             """;
@@ -196,7 +200,11 @@ public final class PgVectorStore implements VectorStore {
         if (request.queryVector().size() != dimension) {
             throw invalidRequest();
         }
+        if (request.allowedRecordIds() != null && request.allowedRecordIds().isEmpty()) {
+            return List.of();
+        }
         String queryVector = vectorLiteral(request.queryVector());
+        String allowedRecordIds = recordIdArrayLiteral(request.allowedRecordIds());
         try {
             return List.copyOf(jdbcTemplate.query(
                     SEARCH_SQL,
@@ -209,6 +217,8 @@ public final class PgVectorStore implements VectorStore {
                     request.namespace(),
                     request.scopeId(),
                     request.indexVersion(),
+                    allowedRecordIds,
+                    allowedRecordIds,
                     queryVector,
                     request.limit()));
         } catch (DataAccessException exception) {
@@ -224,6 +234,21 @@ public final class PgVectorStore implements VectorStore {
      */
     private String vectorLiteral(List<Double> vector) {
         return vector.toString().replace(" ", "");
+    }
+
+    /**
+     * 将可选记录主键转换为 PostgreSQL bigint 数组字面量。
+     *
+     * @param recordIds 可选记录主键
+     * @return 数组字面量；未限制时返回空值
+     */
+    private String recordIdArrayLiteral(List<Long> recordIds) {
+        if (recordIds == null) {
+            return null;
+        }
+        return recordIds.stream()
+                .map(String::valueOf)
+                .collect(java.util.stream.Collectors.joining(",", "{", "}"));
     }
 
     /**

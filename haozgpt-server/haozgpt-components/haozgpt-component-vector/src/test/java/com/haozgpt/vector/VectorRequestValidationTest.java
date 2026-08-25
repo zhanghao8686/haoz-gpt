@@ -78,6 +78,21 @@ class VectorRequestValidationTest {
     }
 
     /**
+     * 验证向量检索过滤记录不能包含空值或非正主键。
+     */
+    @Test
+    void rejectsInvalidAllowedRecordIds() {
+        assertThatThrownBy(() -> new VectorSearchRequest(
+                        "KNOWLEDGE",
+                        1L,
+                        2L,
+                        validVector(),
+                        10,
+                        List.of(0L)))
+                .isInstanceOf(VectorStoreException.class);
+    }
+
+    /**
      * 验证批量写入列表中的空记录返回稳定非法请求错误。
      */
     @Test

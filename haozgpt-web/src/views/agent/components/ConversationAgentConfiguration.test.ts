@@ -37,7 +37,44 @@ const draft = {
   citationTokenBudget: 1800,
   rerankModelConfigId: 31,
   queryOptimization: true,
+  enabled: true,
+  avatarStorageType: 'MINIO',
+  avatarBucket: 'haozgpt',
+  avatarObjectKey: 'avatars/7.png',
+  temperature: 0.3,
+  contextMessageCount: 8,
+  topK: 6,
+  sortStrategy: 'PRIORITY_WEIGHTED',
+  knowledgeBindings: [{
+    knowledgeBaseId: 21,
+    enabled: true,
+    weight: 1.5,
+    priority: 10,
+    filterExpression: { department: '研发部' },
+  }],
+  intentRoutingEnabled: false,
+  intentModelConfigId: 11,
+  fallbackPolicy: 'STRICT_KNOWLEDGE',
+  fallbackMessage: '当前知识库没有可靠答案。',
 }
+
+const capabilities = {
+  toolIds: [41],
+  tools: [{
+    toolId: 41,
+    confirmationPolicy: 'EACH_CALL' as const,
+    toolOrder: 0,
+  }],
+  skillIds: [],
+}
+
+const tools = [{
+  id: 41,
+  name: '提交请假申请',
+  status: 'ENABLED',
+  riskLevel: 'HIGH',
+  defaultConfirmationPolicy: 'EACH_CALL',
+}]
 
 describe('对话 Agent 配置', () => {
   beforeEach(() => {
@@ -52,12 +89,22 @@ describe('对话 Agent 配置', () => {
         models: [{ id: 11, name: 'Qwen Chat' }],
         rerankModels: [{ id: 31, name: 'Qwen Rerank' }],
         knowledgeBases: [{ id: 21, name: '员工制度' }],
+        tools,
+        capabilities,
       },
     })
 
     expect(wrapper.get('input[name="conversationName"]').element)
       .toHaveProperty('value', '制度问答')
     expect(wrapper.find('[data-testid="conversation-retrieval-settings"]').exists()).toBe(true)
+    expect(wrapper.get('input[name="conversationTemperature"]').element)
+      .toHaveProperty('value', '0.3')
+    expect(wrapper.get('input[name="knowledgeWeight-21"]').element)
+      .toHaveProperty('value', '1.5')
+    expect(wrapper.get('select[name="toolConfirmationPolicy-41"]').element)
+      .toHaveProperty('value', 'EACH_CALL')
+    expect(wrapper.get('select[name="conversationFallbackPolicy"]').element)
+      .toHaveProperty('value', 'STRICT_KNOWLEDGE')
     expect(wrapper.emitted('dirty')?.at(-1)).toEqual([false])
 
     await wrapper.get('textarea[name="conversationSystemPrompt"]').setValue('新的提示词')
@@ -66,17 +113,21 @@ describe('对话 Agent 配置', () => {
   })
 
   it('保存成功后清除提交快照对应的未保存状态', async () => {
-    fetchMock.mockResolvedValueOnce(response(200, {
-      ...draft,
-      systemPrompt: '新的提示词',
-      draftVersion: 4,
-    }))
+    fetchMock
+      .mockResolvedValueOnce(response(200, {
+        ...draft,
+        systemPrompt: '新的提示词',
+        draftVersion: 4,
+      }))
+      .mockResolvedValueOnce(response(200, capabilities))
     const wrapper = mount(ConversationAgentConfiguration, {
       props: {
         draft,
         models: [{ id: 11, name: 'Qwen Chat' }],
         rerankModels: [{ id: 31, name: 'Qwen Rerank' }],
         knowledgeBases: [{ id: 21, name: '员工制度' }],
+        tools,
+        capabilities,
       },
     })
     await wrapper.get('textarea[name="conversationSystemPrompt"]').setValue('新的提示词')
@@ -90,6 +141,13 @@ describe('对话 Agent 配置', () => {
         body: expect.stringContaining('"systemPrompt":"新的提示词"'),
       }),
     )
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/admin/v1/agents/7/capabilities',
+      expect.objectContaining({
+        method: 'PUT',
+        body: expect.stringContaining('"confirmationPolicy":"EACH_CALL"'),
+      }),
+    )
     expect(wrapper.emitted('dirty')?.at(-1)).toEqual([false])
     expect(wrapper.emitted('saved')?.at(-1)?.[0]).toEqual(expect.objectContaining({
       draftVersion: 4,
@@ -101,12 +159,15 @@ describe('对话 Agent 配置', () => {
     fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => {
       resolveSave = resolve
     }))
+    fetchMock.mockResolvedValueOnce(response(200, capabilities))
     const wrapper = mount(ConversationAgentConfiguration, {
       props: {
         draft,
         models: [{ id: 11, name: 'Qwen Chat' }],
         rerankModels: [{ id: 31, name: 'Qwen Rerank' }],
         knowledgeBases: [{ id: 21, name: '员工制度' }],
+        tools,
+        capabilities,
       },
     })
     const prompt = wrapper.get('textarea[name="conversationSystemPrompt"]')
@@ -132,6 +193,8 @@ describe('对话 Agent 配置', () => {
         models: [{ id: 11, name: 'Qwen Chat' }],
         rerankModels: [{ id: 31, name: 'Qwen Rerank' }],
         knowledgeBases: [{ id: 21, name: '员工制度' }],
+        tools,
+        capabilities,
       },
     })
 

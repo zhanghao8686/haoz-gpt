@@ -59,13 +59,13 @@ public class HaozGptWebAutoConfiguration {
     }
 
     /**
-     * 创建开放 Agent 接口 OpenAPI 分组。
+     * 创建开放平台接口 OpenAPI 分组。
      *
-     * @return 开放 Agent 接口分组
+     * @return 开放平台接口分组
      */
     @Bean
-    public GroupedOpenApi openAgentOpenApi() {
-        return groupedOpenApi("open-agent", "/api/open/v1/**", "bearerToken");
+    public GroupedOpenApi openPlatformOpenApi() {
+        return groupedOpenApi("open-api", "/api/open/v1/**", "bearerToken");
     }
 
     /**
@@ -85,7 +85,7 @@ public class HaozGptWebAutoConfiguration {
                 .type(SecurityScheme.Type.HTTP)
                 .scheme("bearer")
                 .bearerFormat("Bearer Token")
-                .description("开放 Agent API Token");
+                .description("开放平台 API Key");
         return new OpenAPI().components(new Components()
                 .addSecuritySchemes("adminSession", adminSession)
                 .addSecuritySchemes("bearerToken", bearerToken));

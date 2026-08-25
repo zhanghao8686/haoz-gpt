@@ -13,6 +13,7 @@ import AccountLayout from '../layouts/AccountLayout.vue'
 import AgentLayout from '../layouts/AgentLayout.vue'
 import KnowledgeLayout from '../layouts/KnowledgeLayout.vue'
 import PortalLayout from '../layouts/PortalLayout.vue'
+import OperationsLayout from '../views/operations/OperationsLayout.vue'
 import { useSessionStore } from '../stores/session'
 import PublicChatView from '../views/agent/PublicChatView.vue'
 import LoginView from '../views/auth/LoginView.vue'
@@ -26,12 +27,21 @@ import KnowledgeListView from '../views/knowledge/KnowledgeListView.vue'
 import KnowledgeSearchView from '../views/knowledge/KnowledgeSearchView.vue'
 import KnowledgeSettingsView from '../views/knowledge/KnowledgeSettingsView.vue'
 import NotFoundView from '../views/NotFoundView.vue'
+import OpenPlatformView from '../views/account/OpenPlatformView.vue'
+import ExternalServicesView from '../views/account/ExternalServicesView.vue'
+import ArchiveOperationsView from '../views/account/operations/ArchiveOperationsView.vue'
+import OperationsTasksView from '../views/account/operations/OperationsTasksView.vue'
+import StorageGovernanceView from '../views/account/operations/StorageGovernanceView.vue'
 import ProfileView from '../views/account/ProfileView.vue'
 import UsageView from '../views/account/UsageView.vue'
 import PortalChatView from '../views/portal/PortalChatView.vue'
 import PortalHomeView from '../views/portal/PortalHomeView.vue'
 import ModelConfigView from '../views/system/ModelConfigView.vue'
+import AnalyticsView from '../views/operations/analytics/AnalyticsView.vue'
+import CustomerServiceView from '../views/operations/customer-service/CustomerServiceView.vue'
+import QualityOperationsView from '../views/operations/quality/QualityOperationsView.vue'
 import AgentCreateView from '../views/workbench/AgentCreateView.vue'
+import ChannelManagementView from '../views/workbench/ChannelManagementView.vue'
 import ConversationAgentEditorView from '../views/workbench/ConversationAgentEditorView.vue'
 import AgentDebugView from '../views/workbench/AgentDebugView.vue'
 import AgentPublishView from '../views/workbench/AgentPublishView.vue'
@@ -41,7 +51,7 @@ import SkillManagementView from '../views/workbench/SkillManagementView.vue'
 import ToolManagementView from '../views/workbench/ToolManagementView.vue'
 import WorkbenchHomeView from '../views/workbench/WorkbenchHomeView.vue'
 
-export type RouteArea = 'portal' | 'workbench' | 'knowledge' | 'account'
+export type RouteArea = 'portal' | 'workbench' | 'knowledge' | 'operations' | 'account'
 
 declare module 'vue-router' {
   interface RouteMeta {
@@ -101,6 +111,23 @@ const routeRecords: RouteRecordRaw[] = [
     meta: { title: '公开聊天' },
   },
   {
+    path: '/c/:channelKey',
+    name: 'public-channel-chat',
+    component: PublicChatView,
+    props: route => ({ channelKey: String(route.params.channelKey) }),
+    meta: { title: '公开咨询' },
+  },
+  {
+    path: '/embed/:channelKey',
+    name: 'public-embed-chat',
+    component: PublicChatView,
+    props: route => ({
+      channelKey: String(route.params.channelKey),
+      embed: true,
+    }),
+    meta: { title: '嵌入咨询' },
+  },
+  {
     path: '/',
     component: PlatformShell,
     meta: { requiresAuth: true },
@@ -140,6 +167,12 @@ const routeRecords: RouteRecordRaw[] = [
         name: 'workbench-tools',
         component: ToolManagementView,
         meta: { area: 'workbench', title: '工具管理' },
+      },
+      {
+        path: 'workbench/tools/audit',
+        name: 'workbench-tool-audit',
+        component: ToolManagementView,
+        meta: { area: 'workbench', title: '工具调用审计' },
       },
       {
         path: 'workbench/skills',
@@ -189,6 +222,13 @@ const routeRecords: RouteRecordRaw[] = [
             name: 'agent-publish',
             component: AgentPublishView,
             meta: { area: 'workbench', title: 'Agent 发布' },
+          },
+          {
+            path: 'channels',
+            name: 'agent-channels',
+            component: ChannelManagementView,
+            props: route => ({ agentId: Number(route.params.agentId) }),
+            meta: { area: 'workbench', title: '渠道管理' },
           },
         ],
       },
@@ -271,6 +311,57 @@ const routeRecords: RouteRecordRaw[] = [
         ],
       },
       {
+        path: 'operations',
+        component: OperationsLayout,
+        meta: { area: 'operations', title: '运营中心' },
+        children: [
+          {
+            path: '',
+            redirect: '/operations/analytics',
+          },
+          {
+            path: 'analytics',
+            name: 'operations-analytics',
+            component: AnalyticsView,
+            meta: { area: 'operations', title: '问答统计' },
+          },
+          {
+            path: 'quality/feedback',
+            name: 'operations-quality-feedback',
+            component: QualityOperationsView,
+            props: { section: 'feedback' },
+            meta: { area: 'operations', title: '反馈处理' },
+          },
+          {
+            path: 'quality/datasets',
+            name: 'operations-quality-datasets',
+            component: QualityOperationsView,
+            props: { section: 'datasets' },
+            meta: { area: 'operations', title: '评测样本集' },
+          },
+          {
+            path: 'quality/evaluations',
+            name: 'operations-quality-evaluations',
+            component: QualityOperationsView,
+            props: { section: 'evaluations' },
+            meta: { area: 'operations', title: '评测运行' },
+          },
+          {
+            path: 'quality/tasks',
+            name: 'operations-quality-tasks',
+            component: QualityOperationsView,
+            props: { section: 'tasks' },
+            meta: { area: 'operations', title: '质量优化任务' },
+          },
+          {
+            path: 'customer-service',
+            name: 'operations-customer-service',
+            component: CustomerServiceView,
+            meta: { area: 'operations', title: '人工客服' },
+          },
+        ],
+      },
+      {
         path: 'account',
         component: AccountLayout,
         meta: { area: 'account', title: '个人信息' },
@@ -296,6 +387,36 @@ const routeRecords: RouteRecordRaw[] = [
             name: 'account-usage',
             component: UsageView,
             meta: { area: 'account', title: '使用记录' },
+          },
+          {
+            path: 'open-platform',
+            name: 'account-open-platform',
+            component: OpenPlatformView,
+            meta: { area: 'account', title: '开放平台' },
+          },
+          {
+            path: 'operations/external-services',
+            name: 'account-external-services',
+            component: ExternalServicesView,
+            meta: { area: 'account', title: '外部服务' },
+          },
+          {
+            path: 'operations/tasks',
+            name: 'account-operations-tasks',
+            component: OperationsTasksView,
+            meta: { area: 'account', title: '运行任务' },
+          },
+          {
+            path: 'operations/storage',
+            name: 'account-storage-governance',
+            component: StorageGovernanceView,
+            meta: { area: 'account', title: '存储治理' },
+          },
+          {
+            path: 'operations/archive',
+            name: 'account-archive-operations',
+            component: ArchiveOperationsView,
+            meta: { area: 'account', title: '归档与恢复' },
           },
         ],
       },

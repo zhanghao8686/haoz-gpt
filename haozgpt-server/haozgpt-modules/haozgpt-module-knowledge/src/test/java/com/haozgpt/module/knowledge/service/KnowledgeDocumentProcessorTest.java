@@ -13,31 +13,40 @@ import static org.mockito.Mockito.when;
 
 import com.haozgpt.module.knowledge.document.Cl100kTokenCounter;
 import com.haozgpt.module.knowledge.document.DocumentChunk;
+import com.haozgpt.module.knowledge.document.DocumentParserRouter;
 import com.haozgpt.module.knowledge.document.DocumentTextExtractor;
+import com.haozgpt.module.knowledge.document.LocalDocumentParserAdapter;
 import com.haozgpt.module.knowledge.document.ParsedBlock;
 import com.haozgpt.module.knowledge.document.ParsedDocument;
 import com.haozgpt.module.knowledge.document.StructuredDocumentChunker;
 import com.haozgpt.module.knowledge.repository.KnowledgeJobRepository.KnowledgeJob;
 import com.haozgpt.module.knowledge.repository.KnowledgeRepository;
 import com.haozgpt.module.knowledge.repository.KnowledgeRepository.DocumentRecord;
+import com.haozgpt.module.system.api.ExternalServiceConfigurationApi;
 import com.haozgpt.storage.core.port.ObjectStorage;
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.json.JsonMapper;
 
 class KnowledgeDocumentProcessorTest {
 
     private final KnowledgeRepository repository = mock(KnowledgeRepository.class);
     private final ObjectStorage objectStorage = mock(ObjectStorage.class);
     private final KnowledgeIndexService indexService = mock(KnowledgeIndexService.class);
+    private final DocumentParserRouter parserRouter = new DocumentParserRouter(
+            java.util.List.of(new LocalDocumentParserAdapter(
+                    new DocumentTextExtractor())),
+            mock(ExternalServiceConfigurationApi.class));
     private final KnowledgeDocumentProcessor processor = new KnowledgeDocumentProcessor(
             repository,
             objectStorage,
-            new DocumentTextExtractor(),
+            parserRouter,
             new StructuredDocumentChunker(new Cl100kTokenCounter()),
-            indexService);
+            indexService,
+            JsonMapper.builder().build());
 
     /**
      * 验证处理任务只依赖数据库 Bucket 和对象 Key 恢复原始文档。
@@ -130,12 +139,16 @@ class KnowledgeDocumentProcessorTest {
                 null,
                 null);
         DocumentTextExtractor textExtractor = mock(DocumentTextExtractor.class);
+        DocumentParserRouter pdfParserRouter = new DocumentParserRouter(
+                java.util.List.of(new LocalDocumentParserAdapter(textExtractor)),
+                mock(ExternalServiceConfigurationApi.class));
         KnowledgeDocumentProcessor pdfProcessor = new KnowledgeDocumentProcessor(
                 repository,
                 objectStorage,
-                textExtractor,
+                pdfParserRouter,
                 new StructuredDocumentChunker(new Cl100kTokenCounter()),
-                indexService);
+                indexService,
+                JsonMapper.builder().build());
         when(repository.findDocument(41L)).thenReturn(document);
         when(objectStorage.open("knowledge", "knowledge/7/41/object"))
                 .thenReturn(new ByteArrayInputStream(new byte[] {1}));

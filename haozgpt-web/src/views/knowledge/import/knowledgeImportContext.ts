@@ -12,6 +12,8 @@ export type KnowledgeImportStatus =
 
 export type KnowledgeImportMode = 'CHUNK' | 'QA'
 export type KnowledgeChunkStrategy = 'PARAGRAPH' | 'LENGTH' | 'DELIMITER'
+export type KnowledgeParserType = 'LOCAL' | 'MINERU'
+export type KnowledgeParserFallbackPolicy = 'FAIL' | 'LOCAL'
 
 export interface KnowledgeImportFile {
   id: number
@@ -39,6 +41,9 @@ export interface KnowledgeImportBatch {
   overlapTokens: number
   delimiters: string[]
   qaModelConfigId?: number
+  parserType: KnowledgeParserType
+  parserServiceConfigId?: number
+  parserFallbackPolicy: KnowledgeParserFallbackPolicy
   previewGeneration: number
   errorSummary?: string
   expiresAt: string

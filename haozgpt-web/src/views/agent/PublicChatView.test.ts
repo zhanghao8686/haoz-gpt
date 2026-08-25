@@ -41,6 +41,7 @@ describe('PublicChatView', () => {
       randomUUID: () => 'public-session-1',
     })
     Element.prototype.scrollIntoView = vi.fn()
+    localStorage.clear()
   })
 
   afterEach(() => {
@@ -189,6 +190,383 @@ describe('PublicChatView', () => {
 
     expect(wrapper.get('h1').text()).toBe('历史客服助手')
     expect(wrapper.find('.public-chat__suggestions').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="chat-composer-form"]').exists()).toBe(true)
+  })
+
+  it('按渠道创建会话、携带会话令牌运行并在刷新后恢复消息', async () => {
+    const channel = {
+      channelKey: 'web-key',
+      name: '官网咨询',
+      channelType: 'WEB',
+      agentId: 3,
+      agentName: '客服助手',
+      description: '回答产品问题',
+      welcomeMessage: '你好，我可以回答产品问题。',
+      suggestedQuestions: ['如何退款？'],
+      accessPolicy: 'ANONYMOUS',
+    }
+    const createdConversation = {
+      id: 44,
+      channelKey: 'web-key',
+      agentId: 3,
+      agentName: '客服助手',
+      publicationVersion: 2,
+      title: '新对话',
+      sessionToken: 'session-token',
+      expiresAt: '2026-09-19T08:00:00Z',
+      welcomeMessage: channel.welcomeMessage,
+      suggestedQuestions: channel.suggestedQuestions,
+      messages: [],
+      createdAt: '2026-08-20T08:00:00Z',
+      updatedAt: '2026-08-20T08:00:00Z',
+    }
+    const restoredConversation = {
+      ...createdConversation,
+      messages: [
+        {
+          id: 80,
+          role: 'USER',
+          content: '固定发薪日是几号？',
+          status: 'completed',
+          citations: [],
+        },
+        {
+          id: 81,
+          role: 'ASSISTANT',
+          content: '固定发薪日为每月 10 日。',
+          status: 'completed',
+          runId: 91,
+          durationMs: 320,
+          citations: [],
+        },
+      ],
+    }
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse(channel))
+      .mockResolvedValueOnce(jsonResponse(createdConversation, 201))
+      .mockResolvedValueOnce(sseResponse([
+        ['run_started', { runId: 91, workflowVersion: 2 }],
+        ['text_delta', { text: '固定发薪日为每月 10 日。' }],
+        ['run_completed', { durationMs: 320 }],
+      ]))
+      .mockResolvedValueOnce(jsonResponse(restoredConversation))
+
+    const wrapper = mount(PublicChatView, {
+      attachTo: document.body,
+      props: { channelKey: 'web-key' },
+    })
+    await flushPromises()
+
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      '/api/public/v1/channels/web-key/conversations',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({
+          subjectKey: null,
+          subjectDisplayName: null,
+        }),
+      }),
+    )
+
+    await wrapper.get('textarea[name="portalMessage"]').setValue('固定发薪日是几号？')
+    await wrapper.get('[data-testid="chat-composer-form"]').trigger('submit')
+    await flushPromises()
+
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      3,
+      '/api/public/v1/channels/web-key/conversations/44/runs',
+      expect.objectContaining({
+        credentials: 'omit',
+        headers: expect.objectContaining({
+          'X-HaozGPT-Session-Token': 'session-token',
+        }),
+      }),
+    )
+    expect(wrapper.text()).toContain('固定发薪日为每月 10 日。')
+    expect(wrapper.find('[data-testid="retry-message-81"]').exists()).toBe(true)
+    expect(localStorage.getItem('haozgpt:public-session:web-key')).toContain('session-token')
+
+    fetchMock
+      .mockResolvedValueOnce(sseResponse([
+        ['run_started', { runId: 92, workflowVersion: 2 }],
+        ['text_delta', { text: '重新生成的回答' }],
+        ['run_completed', { durationMs: 280 }],
+      ]))
+      .mockResolvedValueOnce(jsonResponse({
+        ...restoredConversation,
+        messages: [
+          ...restoredConversation.messages,
+          {
+            id: 82,
+            role: 'USER',
+            content: '固定发薪日是几号？',
+            status: 'completed',
+            citations: [],
+          },
+          {
+            id: 83,
+            role: 'ASSISTANT',
+            content: '重新生成的回答',
+            status: 'completed',
+            runId: 92,
+            durationMs: 280,
+            citations: [],
+          },
+        ],
+      }))
+    await wrapper.get('[data-testid="retry-message-81"]').trigger('click')
+    await flushPromises()
+
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      5,
+      '/api/public/v1/channels/web-key/conversations/44/messages/81/regenerate',
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          'X-HaozGPT-Session-Token': 'session-token',
+        }),
+      }),
+    )
+    expect(wrapper.text()).toContain('重新生成的回答')
+
+    wrapper.unmount()
+    fetchMock.mockReset()
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse(channel))
+      .mockResolvedValueOnce(jsonResponse(restoredConversation))
+
+    const restoredWrapper = mount(PublicChatView, {
+      attachTo: document.body,
+      props: { channelKey: 'web-key' },
+    })
+    await flushPromises()
+
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      '/api/public/v1/channels/web-key/conversations/44',
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          'X-HaozGPT-Session-Token': 'session-token',
+        }),
+      }),
+    )
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(restoredWrapper.text()).toContain('固定发薪日为每月 10 日。')
+  })
+
+  it('为渠道助手消息提交点赞和点踩反馈', async () => {
+    const channel = {
+      channelKey: 'web-key',
+      name: '官网咨询',
+      channelType: 'WEB',
+      agentId: 3,
+      agentName: '客服助手',
+      suggestedQuestions: [],
+      accessPolicy: 'ANONYMOUS',
+    }
+    const conversation = {
+      id: 44,
+      channelKey: 'web-key',
+      agentId: 3,
+      agentName: '客服助手',
+      publicationVersion: 2,
+      title: '新对话',
+      sessionToken: 'session-token',
+      expiresAt: '2026-09-19T08:00:00Z',
+      suggestedQuestions: [],
+      messages: [{
+        id: 81,
+        role: 'ASSISTANT',
+        content: '固定发薪日为每月 10 日。',
+        status: 'completed',
+        runId: 91,
+        citations: [],
+      }],
+      createdAt: '2026-08-20T08:00:00Z',
+      updatedAt: '2026-08-20T08:00:00Z',
+    }
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse(channel))
+      .mockResolvedValueOnce(jsonResponse(conversation, 201))
+      .mockResolvedValueOnce(jsonResponse({
+        id: 31,
+        messageId: 81,
+        feedbackType: 'LIKE',
+      }))
+      .mockResolvedValueOnce(jsonResponse({
+        id: 31,
+        messageId: 81,
+        feedbackType: 'DISLIKE',
+      }))
+
+    const wrapper = mount(PublicChatView, {
+      attachTo: document.body,
+      props: { channelKey: 'web-key' },
+    })
+    await flushPromises()
+
+    const likeButton = wrapper.get('[data-testid="like-message-81"]')
+    const dislikeButton = wrapper.get('[data-testid="dislike-message-81"]')
+    await likeButton.trigger('click')
+    await flushPromises()
+
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      3,
+      '/api/public/v1/messages/81/feedback',
+      expect.objectContaining({
+        method: 'PUT',
+        headers: expect.objectContaining({
+          'X-HaozGPT-Session-Token': 'session-token',
+        }),
+        body: JSON.stringify({
+          feedbackType: 'LIKE',
+          category: null,
+          content: null,
+        }),
+      }),
+    )
+    expect(likeButton.attributes('aria-pressed')).toBe('true')
+
+    await dislikeButton.trigger('click')
+    await flushPromises()
+
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      4,
+      '/api/public/v1/messages/81/feedback',
+      expect.objectContaining({
+        method: 'PUT',
+        body: JSON.stringify({
+          feedbackType: 'DISLIKE',
+          category: null,
+          content: null,
+        }),
+      }),
+    )
+    expect(dislikeButton.attributes('aria-pressed')).toBe('true')
+    expect(likeButton.attributes('aria-pressed')).toBe('false')
+  })
+
+  it('停止生成时先请求服务端取消公开运行', async () => {
+    let streamController: ReadableStreamDefaultController<Uint8Array> | undefined
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        streamController = controller
+      },
+    })
+    const channel = {
+      channelKey: 'web-key',
+      name: '官网咨询',
+      channelType: 'WEB',
+      agentId: 3,
+      agentName: '客服助手',
+      suggestedQuestions: [],
+      accessPolicy: 'ANONYMOUS',
+    }
+    const conversation = {
+      id: 44,
+      channelKey: 'web-key',
+      agentId: 3,
+      agentName: '客服助手',
+      publicationVersion: 2,
+      title: '新对话',
+      sessionToken: 'session-token',
+      expiresAt: '2026-09-19T08:00:00Z',
+      suggestedQuestions: [],
+      messages: [],
+      createdAt: '2026-08-20T08:00:00Z',
+      updatedAt: '2026-08-20T08:00:00Z',
+    }
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse(channel))
+      .mockResolvedValueOnce(jsonResponse(conversation, 201))
+      .mockResolvedValueOnce(new Response(stream, {
+        headers: { 'Content-Type': 'text/event-stream' },
+      }))
+      .mockResolvedValueOnce(jsonResponse({ runId: 91, status: 'CANCELLING' }))
+      .mockResolvedValueOnce(jsonResponse({
+        ...conversation,
+        messages: [{
+          id: 81,
+          role: 'ASSISTANT',
+          content: '生成已停止',
+          status: 'stopped',
+          runId: 91,
+          citations: [],
+        }],
+      }))
+    const wrapper = mount(PublicChatView, {
+      attachTo: document.body,
+      props: { channelKey: 'web-key' },
+    })
+    await flushPromises()
+    await wrapper.get('textarea[name="portalMessage"]').setValue('生成一段长回答')
+    await wrapper.get('[data-testid="chat-composer-form"]').trigger('submit')
+    streamController?.enqueue(new TextEncoder().encode(
+      'event: run_started\ndata: {"runId":91}\n\n',
+    ))
+    await vi.waitFor(() => expect(wrapper.find('.chat-composer__stop').exists()).toBe(true))
+    await wrapper.get('.chat-composer__stop').trigger('click')
+    await flushPromises()
+
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      4,
+      '/api/public/v1/channels/web-key/conversations/44/runs/91/stop',
+      expect.objectContaining({
+        method: 'POST',
+        headers: expect.objectContaining({
+          'X-HaozGPT-Session-Token': 'session-token',
+        }),
+      }),
+    )
+    expect(wrapper.text()).toContain('已停止生成')
+  })
+
+  it('轻身份渠道读取配置后等待访客提交身份', async () => {
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse({
+        channelKey: 'identity-key',
+        name: '员工咨询',
+        channelType: 'H5',
+        agentId: 3,
+        agentName: '员工助手',
+        suggestedQuestions: [],
+        accessPolicy: 'LIGHT_IDENTITY',
+      }))
+      .mockResolvedValueOnce(jsonResponse({
+        id: 45,
+        channelKey: 'identity-key',
+        agentId: 3,
+        agentName: '员工助手',
+        publicationVersion: 2,
+        title: '新对话',
+        sessionToken: 'identity-token',
+        expiresAt: '2026-09-19T08:00:00Z',
+        suggestedQuestions: [],
+        messages: [],
+        createdAt: '2026-08-20T08:00:00Z',
+        updatedAt: '2026-08-20T08:00:00Z',
+      }, 201))
+
+    const wrapper = mount(PublicChatView, {
+      attachTo: document.body,
+      props: { channelKey: 'identity-key' },
+    })
+    await flushPromises()
+
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-testid="public-identity-form"]').exists()).toBe(true)
+    await wrapper.get('input[name="subjectDisplayName"]').setValue('张三')
+    await wrapper.get('[data-testid="public-identity-form"]').trigger('submit')
+    await flushPromises()
+
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      '/api/public/v1/channels/identity-key/conversations',
+      expect.objectContaining({
+        method: 'POST',
+        body: expect.stringContaining('"subjectDisplayName":"张三"'),
+      }),
+    )
     expect(wrapper.find('[data-testid="chat-composer-form"]').exists()).toBe(true)
   })
 })

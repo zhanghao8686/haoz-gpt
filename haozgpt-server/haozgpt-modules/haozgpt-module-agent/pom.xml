@@ -30,6 +30,10 @@
         </dependency>
         <dependency>
             <groupId>com.haozgpt</groupId>
+            <artifactId>haozgpt-component-storage</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.haozgpt</groupId>
             <artifactId>haozgpt-module-system</artifactId>
         </dependency>
         <dependency>

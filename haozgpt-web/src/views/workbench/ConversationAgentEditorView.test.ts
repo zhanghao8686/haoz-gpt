@@ -66,6 +66,26 @@ describe('对话 Agent 编辑器', () => {
       if (path.endsWith('/knowledge-bases')) {
         return response(200, [{ id: 21, name: '员工制度', status: 'ACTIVE' }])
       }
+      if (path.endsWith('/tools')) {
+        return response(200, [{
+          id: 41,
+          name: '提交请假申请',
+          status: 'ENABLED',
+          riskLevel: 'HIGH',
+          defaultConfirmationPolicy: 'EACH_CALL',
+        }])
+      }
+      if (path.endsWith('/capabilities')) {
+        return response(200, {
+          toolIds: [41],
+          tools: [{
+            toolId: 41,
+            confirmationPolicy: 'EACH_CALL',
+            toolOrder: 0,
+          }],
+          skillIds: [],
+        })
+      }
       if (path.endsWith('/debug-conversations')) {
         return response(201, { id: 51, agentId: 7, title: '新对话', draftVersion: 3 })
       }
@@ -110,7 +130,7 @@ describe('对话 Agent 编辑器', () => {
 
     expect(wrapper.find('[data-testid="conversation-config-pane"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="conversation-debug-pane"]').exists()).toBe(true)
-    expect(wrapper.text()).toContain('未保存')
+    expect(wrapper.text()).toContain('已保存')
     expect(wrapper.text()).toContain('保存并发布')
   })
 
@@ -134,6 +154,26 @@ describe('对话 Agent 编辑器', () => {
       }
       if (path.endsWith('/knowledge-bases')) {
         return response(200, [{ id: 21, name: '员工制度', status: 'ACTIVE' }])
+      }
+      if (path.endsWith('/tools')) {
+        return response(200, [{
+          id: 41,
+          name: '提交请假申请',
+          status: 'ENABLED',
+          riskLevel: 'HIGH',
+          defaultConfirmationPolicy: 'EACH_CALL',
+        }])
+      }
+      if (path.endsWith('/capabilities')) {
+        return response(200, {
+          toolIds: [41],
+          tools: [{
+            toolId: 41,
+            confirmationPolicy: 'EACH_CALL',
+            toolOrder: 0,
+          }],
+          skillIds: [],
+        })
       }
       if (path.endsWith('/debug-conversations')) {
         return response(201, { id: 51, agentId: 7, title: '新对话', draftVersion: 3 })

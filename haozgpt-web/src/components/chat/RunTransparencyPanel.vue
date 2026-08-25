@@ -82,6 +82,27 @@ function duration(durationMs?: number): string {
       </span>
     </div>
 
+    <section v-if="run.intent" class="run-transparency__facts">
+      <h3>意图路由</h3>
+      <p>
+        {{ run.intent.intentCode || '普通对话' }}
+        · {{ run.intent.method || 'DEFAULT' }}
+        · {{ run.intent.targetType || 'DEFAULT' }}
+      </p>
+    </section>
+
+    <section v-if="run.knowledgeUsages.length" class="run-transparency__facts">
+      <h3>知识库使用</h3>
+      <ul>
+        <li v-for="usage in run.knowledgeUsages" :key="usage.knowledgeBaseId">
+          知识库 #{{ usage.knowledgeBaseId }}
+          · 召回 {{ usage.retrievedCount }}
+          · 命中 {{ usage.hitCount }}
+          · 引用 {{ usage.citationCount }}
+        </li>
+      </ul>
+    </section>
+
     <div v-if="!run.steps.length" class="run-transparency__empty">
       发送问题后，这里会展示工作流真实节点、耗时和引用。
     </div>
@@ -210,6 +231,30 @@ function duration(durationMs?: number): string {
   color: #8892a1;
   font-size: 10px;
   line-height: 1.7;
+}
+
+.run-transparency__facts {
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--color-line-soft);
+}
+
+.run-transparency__facts h3 {
+  margin: 0;
+  color: #4b5667;
+  font-size: 9px;
+}
+
+.run-transparency__facts p,
+.run-transparency__facts ul {
+  margin: 6px 0 0;
+  color: #6b7788;
+  font-size: 8px;
+  line-height: 1.6;
+}
+
+.run-transparency__facts ul {
+  padding: 0;
+  list-style: none;
 }
 
 .run-step-list {

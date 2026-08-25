@@ -39,6 +39,15 @@ const batch = computed(() => importContext.batch.value)
 const totalPages = computed(() =>
   Math.max(1, Math.ceil((preview.value?.total ?? 0) / pageSize)),
 )
+const parserSummary = computed(() => {
+  const current = batch.value
+  if (!current || current.parserType !== 'MINERU') {
+    return '本地解析'
+  }
+  return current.parserFallbackPolicy === 'LOCAL'
+    ? 'MinerU · 失败时回退本地解析'
+    : 'MinerU · 失败时终止处理'
+})
 
 /**
  * 清除预览状态轮询。
@@ -233,6 +242,7 @@ onUnmounted(clearPoll)
       <div>
         <h1>数据预览</h1>
         <p>核对分片或问答对及其原文来源。返回修改参数后会生成新的预览代次。</p>
+        <small class="preview-parser">{{ parserSummary }}</small>
       </div>
       <button
         v-if="batch?.status === 'PREVIEW_FAILED'"
@@ -391,6 +401,19 @@ onUnmounted(clearPoll)
     </footer>
   </section>
 </template>
+
+<style scoped>
+.preview-parser {
+  display: block;
+  width: fit-content;
+  margin-top: 7px;
+  padding: 3px 7px;
+  color: #285b55;
+  background: #e6f3f0;
+  border-radius: 4px;
+  font-size: 9px;
+}
+</style>
 
 <style scoped>
 .preview-processing {

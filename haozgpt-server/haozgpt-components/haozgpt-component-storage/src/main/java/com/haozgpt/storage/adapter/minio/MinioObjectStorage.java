@@ -2,17 +2,23 @@ package com.haozgpt.storage.adapter.minio;
 
 import com.haozgpt.storage.core.exception.ObjectStorageErrorCode;
 import com.haozgpt.storage.core.exception.ObjectStorageException;
+import com.haozgpt.storage.core.model.StorageCapacity;
 import com.haozgpt.storage.core.model.StorageType;
 import com.haozgpt.storage.core.model.StoredObject;
 import com.haozgpt.storage.core.port.ObjectStorage;
+import io.minio.CopyObjectArgs;
+import io.minio.CopySource;
 import io.minio.GetObjectArgs;
+import io.minio.ListObjectsArgs;
 import io.minio.MinioClient;
 import io.minio.ObjectWriteResponse;
 import io.minio.PutObjectArgs;
 import io.minio.RemoveObjectArgs;
+import io.minio.Result;
 import io.minio.StatObjectArgs;
 import io.minio.StatObjectResponse;
 import io.minio.errors.ErrorResponseException;
+import io.minio.messages.Item;
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -20,6 +26,8 @@ import java.net.ConnectException;
 import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Objects;
 
 public final class MinioObjectStorage implements ObjectStorage {
@@ -44,8 +52,131 @@ public final class MinioObjectStorage implements ObjectStorage {
     }
 
     /**
-     * 将原始输入流直接交给 MinIO SDK 保存。
+     * 返回当前配置的 MinIO 默认桶。
      *
+     * @return 默认存储桶
+     */
+    @Override
+    public String defaultBucket() {
+        return defaultBucket;
+    }
+
+    /**
+     * 递归列出 MinIO 中匹配前缀的对象摘要。
+     *
+     * @param bucket 存储桶
+     * @param prefix 可选对象键前缀
+     * @return 对象摘要列表
+     */
+    @Override
+    public List<StoredObject> list(String bucket, String prefix) {
+        validateBucket(bucket);
+        try {
+            var arguments = ListObjectsArgs.builder()
+                    .bucket(bucket)
+                    .recursive(true);
+            if (!isBlank(prefix)) {
+                arguments.prefix(prefix);
+            }
+            List<StoredObject> objects = new ArrayList<>();
+            for (Result<Item> result : minioClient.listObjects(arguments.build())) {
+                Item item = result.get();
+                objects.add(new StoredObject(
+                        StorageType.MINIO,
+                        bucket,
+                        item.objectName(),
+                        null,
+                        item.size(),
+                        item.etag()));
+            }
+            return List.copyOf(objects);
+        } catch (Exception exception) {
+            throw mapException(exception);
+        }
+    }
+
+    /**
+     * 判断 MinIO 对象是否存在。
+     *
+     * @param bucket 存储桶
+     * @param objectKey 对象键
+     * @return 对象存在时返回 true
+     */
+    @Override
+    public boolean exists(String bucket, String objectKey) {
+        validateLocation(bucket, objectKey);
+        try {
+            minioClient.statObject(StatObjectArgs.builder()
+                    .bucket(bucket)
+                    .object(objectKey)
+                    .build());
+            return true;
+        } catch (Exception exception) {
+            ObjectStorageException storageException = mapException(exception);
+            if (storageException.code() == ObjectStorageErrorCode.NOT_FOUND) {
+                return false;
+            }
+            throw storageException;
+        }
+    }
+
+    /**
+     * 通过递归清单统计 MinIO 对象已用容量。
+     *
+     * @param bucket 存储桶
+     * @param prefix 可选对象键前缀
+     * @return 已用容量和未知的总容量
+     */
+    @Override
+    public StorageCapacity capacity(String bucket, String prefix) {
+        try {
+            long usedBytes = 0;
+            for (StoredObject storedObject : list(bucket, prefix)) {
+                usedBytes = Math.addExact(usedBytes, storedObject.size());
+            }
+            return new StorageCapacity(usedBytes, null);
+        } catch (ArithmeticException exception) {
+            throw ioError();
+        }
+    }
+
+    /**
+     * 使用 MinIO 服务端复制对象。
+     *
+     * @param sourceBucket 源存储桶
+     * @param sourceObjectKey 源对象键
+     * @param targetBucket 目标存储桶
+     * @param targetObjectKey 目标对象键
+     */
+    @Override
+    public void copy(
+            String sourceBucket,
+            String sourceObjectKey,
+            String targetBucket,
+            String targetObjectKey) {
+        validateLocation(sourceBucket, sourceObjectKey);
+        validateLocation(targetBucket, targetObjectKey);
+        if (sourceBucket.equals(targetBucket) && sourceObjectKey.equals(targetObjectKey)) {
+            throw invalidRequest();
+        }
+        try {
+            minioClient.copyObject(CopyObjectArgs.builder()
+                    .bucket(targetBucket)
+                    .object(targetObjectKey)
+                    .source(CopySource.builder()
+                            .bucket(sourceBucket)
+                            .object(sourceObjectKey)
+                            .build())
+                    .build());
+        } catch (Exception exception) {
+            throw mapException(exception);
+        }
+    }
+
+    /**
+     * 将原始输入流直接保存到指定 MinIO 存储桶。
+     *
+     * @param bucket 目标存储桶
      * @param objectKey 对象键
      * @param inputStream 待保存内容流
      * @param contentLength 内容字节数
@@ -54,21 +185,27 @@ public final class MinioObjectStorage implements ObjectStorage {
      */
     @Override
     public StoredObject save(
+            String bucket,
             String objectKey,
             InputStream inputStream,
             long contentLength,
             String contentType) {
-        validateSaveRequest(objectKey, inputStream, contentLength, contentType);
+        validateSaveRequest(
+                bucket,
+                objectKey,
+                inputStream,
+                contentLength,
+                contentType);
         try {
             ObjectWriteResponse response = minioClient.putObject(PutObjectArgs.builder()
-                    .bucket(defaultBucket)
+                    .bucket(bucket)
                     .object(objectKey)
                     .stream(inputStream, contentLength, -1)
                     .contentType(contentType)
                     .build());
             return new StoredObject(
                     StorageType.MINIO,
-                    defaultBucket,
+                    bucket,
                     objectKey,
                     contentType,
                     contentLength,
@@ -148,17 +285,20 @@ public final class MinioObjectStorage implements ObjectStorage {
     /**
      * 校验保存请求的必要参数。
      *
+     * @param bucket 目标存储桶
      * @param objectKey 对象键
      * @param inputStream 内容流
      * @param contentLength 内容长度
      * @param contentType 内容类型
      */
     private void validateSaveRequest(
+            String bucket,
             String objectKey,
             InputStream inputStream,
             long contentLength,
             String contentType) {
-        if (isBlank(objectKey)
+        if (isBlank(bucket)
+                || isBlank(objectKey)
                 || inputStream == null
                 || contentLength < 0
                 || isBlank(contentType)) {
@@ -174,6 +314,17 @@ public final class MinioObjectStorage implements ObjectStorage {
      */
     private void validateLocation(String bucket, String objectKey) {
         if (isBlank(bucket) || isBlank(objectKey)) {
+            throw invalidRequest();
+        }
+    }
+
+    /**
+     * 校验存储桶参数。
+     *
+     * @param bucket 存储桶
+     */
+    private void validateBucket(String bucket) {
+        if (isBlank(bucket)) {
             throw invalidRequest();
         }
     }
@@ -222,6 +373,7 @@ public final class MinioObjectStorage implements ObjectStorage {
                     ObjectStorageErrorCode.NOT_FOUND, NOT_FOUND_MESSAGE);
         }
         if ("InvalidArgument".equals(errorCode)
+                || "InvalidRequest".equals(errorCode)
                 || "InvalidBucketName".equals(errorCode)
                 || "InvalidObjectName".equals(errorCode)
                 || "EntityTooLarge".equals(errorCode)

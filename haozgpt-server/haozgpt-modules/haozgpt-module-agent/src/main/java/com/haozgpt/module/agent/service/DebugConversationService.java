@@ -7,6 +7,7 @@ import com.haozgpt.module.agent.repository.mapper.AgentConversationMapper;
 import com.haozgpt.module.agent.repository.mapper.AgentConversationMapper.DebugConversationRow;
 import com.haozgpt.module.agent.repository.mapper.AgentMessageMapper;
 import com.haozgpt.module.agent.repository.mapper.AgentMessageMapper.PortalMessageRow;
+import com.haozgpt.module.system.api.ArchiveReferenceGuardApi;
 import com.haozgpt.module.system.api.CurrentAdministratorApi;
 import com.haozgpt.web.error.HaozGptProblemException;
 import java.time.OffsetDateTime;
@@ -34,6 +35,7 @@ public class DebugConversationService {
     private final AgentRunService agentRunService;
     private final AgentConversationMapper conversationMapper;
     private final AgentMessageMapper messageMapper;
+    private final ArchiveReferenceGuardApi archiveReferenceGuardApi;
     private final ObjectMapper objectMapper;
 
     /**
@@ -44,6 +46,7 @@ public class DebugConversationService {
      * @param agentRunService Agent 运行服务
      * @param conversationMapper 会话 Mapper
      * @param messageMapper 消息 Mapper
+     * @param archiveReferenceGuardApi 归档引用守卫
      * @param objectMapper JSON 编解码器
      */
     public DebugConversationService(
@@ -52,12 +55,14 @@ public class DebugConversationService {
             AgentRunService agentRunService,
             AgentConversationMapper conversationMapper,
             AgentMessageMapper messageMapper,
+            ArchiveReferenceGuardApi archiveReferenceGuardApi,
             ObjectMapper objectMapper) {
         this.currentAdministratorApi = currentAdministratorApi;
         this.agentDraftService = agentDraftService;
         this.agentRunService = agentRunService;
         this.conversationMapper = conversationMapper;
         this.messageMapper = messageMapper;
+        this.archiveReferenceGuardApi = archiveReferenceGuardApi;
         this.objectMapper = objectMapper;
     }
 
@@ -134,6 +139,7 @@ public class DebugConversationService {
                 agentId,
                 conversationId);
         rejectRunningConversation(conversation.id());
+        rejectArchivedConversationReferences(conversation.id());
         conversationMapper.deleteById(conversation.id());
     }
 
@@ -227,6 +233,24 @@ public class DebugConversationService {
                 "conversation-run-active",
                 "会话正在运行",
                 "请等待当前回答结束后再操作会话");
+    }
+
+    /**
+     * 拒绝删除仍被冷存储子资源引用的调试会话。
+     *
+     * @param conversationId 会话主键
+     */
+    private void rejectArchivedConversationReferences(long conversationId) {
+        if (!archiveReferenceGuardApi.hasExternalReferences(
+                "AGENT_CONVERSATION",
+                Long.toString(conversationId))) {
+            return;
+        }
+        throw new HaozGptProblemException(
+                HttpStatus.CONFLICT,
+                "conversation-archive-reference",
+                "会话仍被归档数据引用",
+                "请先恢复或处置关联归档数据后再删除会话");
     }
 
     /**

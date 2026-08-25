@@ -13,11 +13,14 @@ import com.haozgpt.module.agent.repository.ToolSkillRepository;
 import com.haozgpt.module.agent.repository.ToolSkillRepository.SkillRecord;
 import com.haozgpt.module.agent.repository.ToolSkillRepository.ToolRecord;
 import com.haozgpt.module.agent.service.ToolSkillService.SkillWriteCommand;
+import com.haozgpt.module.agent.service.ToolSkillService.AgentToolBindingCommand;
+import com.haozgpt.module.agent.service.ToolSkillService.AgentCapabilityCommand;
 import com.haozgpt.module.agent.service.ToolSkillService.ToolWriteCommand;
 import com.haozgpt.module.agent.skill.SkillManifestValidator;
 import com.haozgpt.module.agent.tool.HttpToolExecutor;
 import com.haozgpt.module.agent.tool.HttpToolExecutor.HttpToolResult;
 import com.haozgpt.module.agent.tool.HttpToolTargetPolicy;
+import com.haozgpt.module.agent.tool.PlatformToolHandler;
 import com.haozgpt.module.knowledge.api.KnowledgeBaseAvailabilityApi;
 import com.haozgpt.operatelog.core.OperateLogRecorder;
 import com.haozgpt.security.core.AesGcmCredentialCipher;
@@ -75,7 +78,23 @@ class ToolSkillServiceTest {
                 new SkillManifestValidator(),
                 cipher,
                 objectMapper,
-                operateLogRecorder);
+                operateLogRecorder,
+                List.of(
+                        PlatformToolHandler.of(
+                                "BUILTIN",
+                                "current_time",
+                                parameters -> PlatformToolHandler.ToolExecutionResult.of(
+                                        objectMapper.createObjectNode().put(
+                                                "value",
+                                                "2026-08-20T12:00:00Z"))),
+                        PlatformToolHandler.of(
+                                "BUSINESS_API",
+                                "order_query",
+                                parameters -> PlatformToolHandler.ToolExecutionResult.http(
+                                        200,
+                                        objectMapper.createObjectNode().put(
+                                                "orderId",
+                                                "A-1")))));
     }
 
     /**
@@ -106,6 +125,79 @@ class ToolSkillServiceTest {
                 .hasMessageContaining("目标主机未被部署允许");
 
         verify(repository, never()).createTool(any());
+    }
+
+    /**
+     * 验证敏感请求头只能通过服务端加密凭证配置。
+     */
+    @Test
+    void rejectsSensitiveHeaderStoredInPlainRequestHeaders() {
+        ToolWriteCommand command = new ToolWriteCommand(
+                "订单查询",
+                null,
+                "GET",
+                "https://api.example.com/orders",
+                List.of("api.example.com"),
+                Map.of("X-API-Key", "{{key}}"),
+                objectMapper.createObjectNode(),
+                objectMapper.createObjectNode(),
+                null,
+                1000,
+                1000,
+                1024,
+                1024,
+                null,
+                null,
+                "ENABLED");
+
+        assertThatThrownBy(() -> service.createTool(command))
+                .isInstanceOf(HaozGptProblemException.class)
+                .hasMessageContaining("敏感请求头");
+
+        verify(repository, never()).createTool(any());
+    }
+
+    /**
+     * 验证管理列表不会回显历史普通请求头中的敏感信息。
+     */
+    @Test
+    void filtersSensitiveHeadersFromHistoricalToolManagementView() {
+        when(repository.findAllTools()).thenReturn(List.of(historicalDirtyTool()));
+
+        var tools = service.listTools();
+
+        assertThat(tools).singleElement().satisfies(tool ->
+                assertThat(tool.requestHeaders())
+                        .containsExactly(Map.entry("X-Trace-Id", "trace-1")));
+    }
+
+    /**
+     * 验证历史脏工具在运行时被拒绝，且不会调用外部接口。
+     */
+    @Test
+    void rejectsHistoricalSensitiveHeadersBeforeExecutingTool() {
+        when(agentRepository.findAgent(3L)).thenReturn(Optional.of(
+                new AgentRepository.AgentRecord(
+                        3L,
+                        "客服助手",
+                        null,
+                        "DRAFT",
+                        7L,
+                        "回答问题",
+                        1L,
+                        null)));
+        when(repository.findBoundEnabledToolIds(3L, Set.of(21L))).thenReturn(Set.of(21L));
+        when(repository.findTool(21L)).thenReturn(Optional.of(historicalDirtyTool()));
+
+        assertThatThrownBy(() -> service.executeBoundTool(
+                        3L,
+                        21L,
+                        Set.of(),
+                        Map.of("message", "查询订单")))
+                .isInstanceOf(HaozGptProblemException.class)
+                .hasMessageContaining("敏感请求头");
+
+        verify(executor, never()).execute(any(), any());
     }
 
     /**
@@ -143,6 +235,106 @@ class ToolSkillServiceTest {
                         "name", "订单查询",
                         "method", "GET",
                         "status", "ENABLED")));
+    }
+
+    /**
+     * 验证内置工具必须使用已注册编码且不会保存 HTTP 配置。
+     */
+    @Test
+    void createsRegisteredBuiltinToolWithoutHttpConfiguration() {
+        ToolWriteCommand command = new ToolWriteCommand(
+                "当前时间",
+                "返回服务器当前时间",
+                "BUILTIN",
+                "current_time",
+                null,
+                null,
+                null,
+                List.of(),
+                Map.of(),
+                objectMapper.createObjectNode(),
+                objectMapper.createObjectNode(),
+                null,
+                1000,
+                1000,
+                1024,
+                1024,
+                null,
+                null,
+                objectMapper.createObjectNode(),
+                "LOW",
+                "NONE",
+                "ENABLED");
+        when(repository.createTool(any())).thenReturn(8L);
+        when(repository.findTool(8L)).thenReturn(Optional.of(new ToolRecord(
+                8L,
+                "当前时间",
+                "返回服务器当前时间",
+                "BUILTIN",
+                "current_time",
+                null,
+                null,
+                null,
+                null,
+                "{}",
+                "{}",
+                "{}",
+                null,
+                1000,
+                1000,
+                1024,
+                1024,
+                null,
+                null,
+                "{}",
+                "LOW",
+                "NONE",
+                "ENABLED")));
+
+        service.createTool(command);
+
+        ArgumentCaptor<ToolRecord> toolCaptor = ArgumentCaptor.forClass(ToolRecord.class);
+        verify(repository).createTool(toolCaptor.capture());
+        assertThat(toolCaptor.getValue().toolType()).isEqualTo("BUILTIN");
+        assertThat(toolCaptor.getValue().builtinCode()).isEqualTo("current_time");
+        assertThat(toolCaptor.getValue().method()).isNull();
+        assertThat(toolCaptor.getValue().urlTemplate()).isNull();
+    }
+
+    /**
+     * 验证业务 API 工具只能引用编译期注册编码。
+     */
+    @Test
+    void rejectsUnregisteredBusinessApiTool() {
+        ToolWriteCommand command = new ToolWriteCommand(
+                "未知业务接口",
+                null,
+                "BUSINESS_API",
+                null,
+                "missing_api",
+                null,
+                null,
+                List.of(),
+                Map.of(),
+                objectMapper.createObjectNode(),
+                objectMapper.createObjectNode(),
+                null,
+                1000,
+                1000,
+                1024,
+                1024,
+                null,
+                null,
+                objectMapper.createObjectNode(),
+                "HIGH",
+                "EACH_CALL",
+                "ENABLED");
+
+        assertThatThrownBy(() -> service.createTool(command))
+                .isInstanceOf(HaozGptProblemException.class)
+                .hasMessageContaining("业务 API 工具编码未注册");
+
+        verify(repository, never()).createTool(any());
     }
 
     /**
@@ -333,6 +525,102 @@ class ToolSkillServiceTest {
     }
 
     /**
+     * 验证 Agent 工具绑定保存确认策略和稳定顺序。
+     */
+    @Test
+    void savesAgentToolConfirmationPolicyAndOrder() {
+        when(agentRepository.findAgent(3L)).thenReturn(Optional.of(
+                new AgentRepository.AgentRecord(
+                        3L,
+                        "客服助手",
+                        null,
+                        "DRAFT",
+                        7L,
+                        "回答问题",
+                        1L,
+                        null)));
+        when(repository.findEnabledToolIds(Set.of(21L, 22L))).thenReturn(Set.of(21L, 22L));
+        when(repository.findAgentToolBindings(3L)).thenReturn(List.of(
+                new ToolSkillRepository.AgentToolBindingRecord(22L, "EACH_CALL", 0),
+                new ToolSkillRepository.AgentToolBindingRecord(21L, "NONE", 1)));
+        when(repository.findAgentSkillIds(3L)).thenReturn(Set.of());
+
+        var result = service.updateAgentBindings(
+                3L,
+                new AgentCapabilityCommand(
+                        List.of(),
+                        List.of(
+                                new AgentToolBindingCommand(22L, "EACH_CALL", 0),
+                                new AgentToolBindingCommand(21L, "NONE", 1)),
+                        List.of()));
+
+        verify(repository).replaceAgentBindings(
+                3L,
+                List.of(
+                        new ToolSkillRepository.AgentToolBindingRecord(
+                                22L,
+                                "EACH_CALL",
+                                0),
+                        new ToolSkillRepository.AgentToolBindingRecord(
+                                21L,
+                                "NONE",
+                                1)),
+                Set.of());
+        assertThat(result.tools())
+                .extracting(
+                        ToolSkillService.AgentToolBindingView::toolId,
+                        ToolSkillService.AgentToolBindingView::confirmationPolicy,
+                        ToolSkillService.AgentToolBindingView::toolOrder)
+                .containsExactly(
+                        org.assertj.core.groups.Tuple.tuple(22L, "EACH_CALL", 0),
+                        org.assertj.core.groups.Tuple.tuple(21L, "NONE", 1));
+    }
+
+    /**
+     * 验证发布快照会把继承策略解析为工具当前默认值并固化风险等级。
+     */
+    @Test
+    void resolvesEffectiveToolBindingsForExecutionSnapshot() {
+        when(repository.findAgentToolBindings(3L)).thenReturn(List.of(
+                new ToolSkillRepository.AgentToolBindingRecord(21L, "INHERIT", 0)));
+        when(repository.findTool(21L)).thenReturn(Optional.of(new ToolRecord(
+                21L,
+                "订单退款",
+                null,
+                "BUSINESS_API",
+                null,
+                "order_query",
+                null,
+                null,
+                null,
+                "{}",
+                "{}",
+                "{}",
+                null,
+                1000,
+                1000,
+                1024,
+                1024,
+                null,
+                null,
+                "{}",
+                "HIGH",
+                "EACH_CALL",
+                "ENABLED")));
+
+        var bindings = service.resolveExecutionToolBindings(3L, Set.of());
+
+        assertThat(bindings).containsExactly(
+                new AgentExecutionSnapshot.ToolBindingConfiguration(
+                        21L,
+                        "订单退款",
+                        "BUSINESS_API",
+                        "HIGH",
+                        "EACH_CALL",
+                        0));
+    }
+
+    /**
      * 创建带服务端密文的测试工具记录。
      *
      * @return 工具记录
@@ -343,6 +631,8 @@ class ToolSkillServiceTest {
                 "订单查询",
                 null,
                 "HTTP",
+                null,
+                null,
                 "GET",
                 "https://api.example.com/orders",
                 "[\"api.example.com\"]",
@@ -356,6 +646,47 @@ class ToolSkillServiceTest {
                 1024,
                 "Authorization",
                 "v1:encrypted",
+                "{}",
+                "LOW",
+                "NONE",
+                "ENABLED");
+    }
+
+    /**
+     * 创建含历史明文敏感请求头的工具记录。
+     *
+     * @return 历史脏工具记录
+     */
+    private ToolRecord historicalDirtyTool() {
+        return new ToolRecord(
+                21L,
+                "历史订单查询",
+                null,
+                "HTTP",
+                null,
+                null,
+                "GET",
+                "https://api.example.com/orders",
+                "[\"api.example.com\"]",
+                """
+                {
+                  "Authorization":"Bearer legacy-secret",
+                  "X-API-Key":"legacy-api-key",
+                  "X-Trace-Id":"trace-1"
+                }
+                """,
+                "{}",
+                "{}",
+                null,
+                1000,
+                1000,
+                1024,
+                1024,
+                null,
+                null,
+                "{}",
+                "LOW",
+                "NONE",
                 "ENABLED");
     }
 }

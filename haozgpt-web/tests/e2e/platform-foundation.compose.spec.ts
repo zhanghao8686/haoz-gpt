@@ -262,7 +262,7 @@ test('@compose 真实服务完成平台闭环、公开聊天和开放 API 调用
 
   await page.getByRole('article')
     .filter({ hasText: '真实全栈回答' })
-    .getByRole('button', { name: /acceptance\.md/ })
+    .getByRole('button', { name: '查看引用文件：acceptance.md' })
     .click()
   await expect(page.getByTestId('citation-source-drawer')).toContainText('acceptance.md')
   await page.getByTestId('citation-source-drawer')
@@ -301,7 +301,7 @@ test('@compose 真实服务完成平台闭环、公开聊天和开放 API 调用
 
   await page.getByRole('article')
     .filter({ hasText: '真实全栈回答' })
-    .getByRole('button', { name: /acceptance\.md/ })
+    .getByRole('button', { name: '查看引用文件：acceptance.md' })
     .click()
   await expect(page.getByTestId('citation-source-drawer')).toContainText('acceptance.md')
   await page.getByTestId('citation-source-drawer')

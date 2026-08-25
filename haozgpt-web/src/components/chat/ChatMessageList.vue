@@ -14,6 +14,7 @@ import {
   groupCitationsByDocument,
   renderSafeMarkdown,
   type ChatCitation,
+  type ChatAudioAttachment,
   type ChatMessage,
 } from '../../composables/useAgentRun'
 import CitationList from './CitationList.vue'
@@ -72,6 +73,21 @@ function messageDuration(message: ChatMessage): string {
       ? Math.max(0, clock.value - message.startedAt)
       : undefined)
   return durationMs === undefined ? '' : `${(durationMs / 1000).toFixed(1)} s`
+}
+
+/**
+ * 返回语音附件的类型和时长摘要。
+ *
+ * @param attachment 语音附件
+ * @return 展示摘要
+ */
+function audioLabel(attachment: ChatAudioAttachment): string {
+  const label = attachment.attachmentType === 'AUDIO_INPUT'
+    ? '语音输入'
+    : '语音回答'
+  return attachment.durationMs
+    ? `${label} · ${(attachment.durationMs / 1000).toFixed(1)} s`
+    : label
 }
 
 /**
@@ -174,6 +190,24 @@ onBeforeUnmount(() => {
         />
         <p v-else-if="message.content" class="chat-plain-text">{{ message.content }}</p>
 
+        <div
+          v-if="message.audioAttachments?.length"
+          class="chat-message__audio-list"
+        >
+          <div
+            v-for="attachment in message.audioAttachments"
+            :key="attachment.id"
+            class="chat-message__audio"
+          >
+            <small>{{ audioLabel(attachment) }}</small>
+            <audio
+              controls
+              preload="none"
+              :src="attachment.downloadUrl"
+            />
+          </div>
+        </div>
+
         <div v-if="message.status === 'stopped'" class="chat-message__status">
           <CircleStop :size="13" />
           已停止生成
@@ -273,6 +307,7 @@ onBeforeUnmount(() => {
               <PanelRightOpen :size="13" />
               <span>运行详情</span>
             </button>
+            <slot name="assistant-actions" :message="message" />
             <span v-if="messageDuration(message)" class="chat-message__duration">
               {{ messageDuration(message) }}
             </span>
@@ -385,6 +420,29 @@ onBeforeUnmount(() => {
   white-space: pre-wrap;
   font-size: 13px;
   line-height: 1.7;
+}
+
+.chat-message__audio-list {
+  display: grid;
+  gap: 8px;
+  margin-top: 9px;
+}
+
+.chat-message__audio {
+  min-width: 220px;
+  display: grid;
+  gap: 5px;
+}
+
+.chat-message__audio small {
+  color: inherit;
+  opacity: 0.72;
+  font-size: 9px;
+}
+
+.chat-message__audio audio {
+  width: min(320px, 100%);
+  height: 32px;
 }
 
 .chat-message__status {

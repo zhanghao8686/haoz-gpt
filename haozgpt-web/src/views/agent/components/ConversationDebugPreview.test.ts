@@ -221,4 +221,73 @@ describe('对话 Agent 调试预览', () => {
     )
     expect(router.currentRoute.value.query.debugConversationId).toBe('52')
   })
+
+  it('收到高风险工具确认事件后允许同意并继续 SSE 运行', async () => {
+    fetchMock.mockResolvedValueOnce(response(201, {
+      id: 51,
+      title: '新对话',
+      agentId: 7,
+      draftVersion: 3,
+    }))
+    const router = await testRouter()
+    const wrapper = mount(ConversationDebugPreview, {
+      props: {
+        agentId: 7,
+        suggestedQuestions: [],
+        ensureSaved: vi.fn(async () => true),
+      },
+      global: { plugins: [router] },
+    })
+    await flushPromises()
+
+    let streamController: ReadableStreamDefaultController<Uint8Array> | undefined
+    fetchMock.mockResolvedValueOnce(new Response(new ReadableStream<Uint8Array>({
+      start(controller) {
+        streamController = controller
+      },
+    }), {
+      headers: { 'Content-Type': 'text/event-stream' },
+    }))
+    await wrapper.get('textarea[name="portalMessage"]').setValue('帮我提交申请')
+    void wrapper.get('[data-testid="chat-composer-form"]').trigger('submit')
+    streamController?.enqueue(new TextEncoder().encode(
+      'event: tool_confirmation_required\n'
+      + 'data: {"toolCallId":91,"toolName":"提交请假申请","riskLevel":"HIGH",'
+      + '"summary":"将提交请假申请","confirmationToken":"once-token","status":"PENDING"}\n\n',
+    ))
+    await vi.waitFor(() =>
+      expect(wrapper.find('[data-testid="tool-confirmation"]').exists()).toBe(true),
+    )
+
+    fetchMock.mockResolvedValueOnce(response(200, {
+      toolCallId: 91,
+      confirmationStatus: 'APPROVED',
+      callStatus: 'RUNNING',
+      accepted: true,
+    }))
+    await wrapper.get('[data-testid="approve-tool-call"]').trigger('click')
+    await flushPromises()
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/public/v1/tool-calls/91/confirmation',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({
+          confirmationToken: 'once-token',
+          decision: 'APPROVE',
+        }),
+      }),
+    )
+    streamController?.enqueue(new TextEncoder().encode(
+      'event: tool_confirmation_resolved\n'
+      + 'data: {"toolCallId":91,"decision":"APPROVE","status":"APPROVED"}\n\n'
+      + 'event: text_delta\ndata: {"delta":"申请已提交"}\n\n'
+      + 'event: run_completed\ndata: {"durationMs":420}\n\n',
+    ))
+    streamController?.close()
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('申请已提交')
+    expect(wrapper.find('[data-testid="tool-confirmation"]').exists()).toBe(false)
+  })
 })

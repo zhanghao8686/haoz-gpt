@@ -57,14 +57,20 @@ public class KnowledgeJobWorker {
      * @param job 已领取任务
      */
     private void processClaimedJob(KnowledgeJobRepository.KnowledgeJob job) {
+        if (jobRepository.cancelIfRequested(job)) {
+            return;
+        }
         AtomicBoolean leaseOwned = new AtomicBoolean(true);
         ScheduledFuture<?> heartbeat = heartbeatExecutor.scheduleAtFixedRate(
                 () -> {
-                    if (leaseOwned.get()
-                            && !jobRepository.renewLease(
-                                    job,
-                                    Instant.now(),
-                                    LEASE_DURATION)) {
+                    if (!leaseOwned.get()) {
+                        return;
+                    }
+                    if (jobRepository.cancelIfRequested(job)
+                            || !jobRepository.renewLease(
+                            job,
+                            Instant.now(),
+                            LEASE_DURATION)) {
                         leaseOwned.set(false);
                     }
                 },
@@ -72,10 +78,32 @@ public class KnowledgeJobWorker {
                 HEARTBEAT_SECONDS,
                 TimeUnit.SECONDS);
         try {
-            processor.process(job, leaseOwned::get);
+            processor.process(
+                    job,
+                    () -> taskRemainsActive(job, leaseOwned));
         } finally {
             leaseOwned.set(false);
             heartbeat.cancel(false);
         }
+    }
+
+    /**
+     * 在处理阶段边界同时检查租约和管理员取消请求。
+     *
+     * @param job 当前任务
+     * @param leaseOwned 当前租约状态
+     * @return 是否可以继续处理
+     */
+    private boolean taskRemainsActive(
+            KnowledgeJobRepository.KnowledgeJob job,
+            AtomicBoolean leaseOwned) {
+        if (!leaseOwned.get()) {
+            return false;
+        }
+        if (jobRepository.cancelIfRequested(job)) {
+            leaseOwned.set(false);
+            return false;
+        }
+        return true;
     }
 }

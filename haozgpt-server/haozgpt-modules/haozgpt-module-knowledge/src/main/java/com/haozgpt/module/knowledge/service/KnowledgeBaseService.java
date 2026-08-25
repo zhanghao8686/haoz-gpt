@@ -52,6 +52,30 @@ public class KnowledgeBaseService implements KnowledgeBaseAvailabilityApi {
     }
 
     /**
+     * 批量查询给定主键中仍处于可用状态的知识库及其 Embedding 模型。
+     *
+     * @param knowledgeBaseIds 待检查知识库主键
+     * @return 可用知识库摘要
+     */
+    @Override
+    public List<KnowledgeBaseSummary> findAvailableKnowledgeBases(
+            Set<Long> knowledgeBaseIds) {
+        Set<Long> requestedIds =
+                knowledgeBaseIds == null ? Set.of() : Set.copyOf(knowledgeBaseIds);
+        if (requestedIds.isEmpty()) {
+            return List.of();
+        }
+        return repository.findAllKnowledgeBases().stream()
+                .filter(knowledgeBase -> requestedIds.contains(knowledgeBase.id()))
+                .filter(knowledgeBase -> "ACTIVE".equals(knowledgeBase.status()))
+                .map(knowledgeBase -> new KnowledgeBaseSummary(
+                        knowledgeBase.id(),
+                        knowledgeBase.embeddingModelConfigId()))
+                .sorted(java.util.Comparator.comparingLong(KnowledgeBaseSummary::id))
+                .toList();
+    }
+
+    /**
      * 查询给定主键中仍处于可用状态的知识库。
      *
      * @param knowledgeBaseIds 待检查知识库主键

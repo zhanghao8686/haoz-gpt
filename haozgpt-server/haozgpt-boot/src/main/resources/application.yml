@@ -54,6 +54,8 @@ haozgpt:
     access-key: ${HAOZGPT_STORAGE_ACCESS_KEY:}
     secret-key: ${HAOZGPT_STORAGE_SECRET_KEY:}
     bucket: ${HAOZGPT_STORAGE_BUCKET:haozgpt-knowledge}
+  archive:
+    worker-enabled: ${HAOZGPT_ARCHIVE_WORKER_ENABLED:false}
   vector:
     dimension: ${HAOZGPT_VECTOR_DIMENSION:1024}
 

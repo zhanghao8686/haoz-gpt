@@ -74,7 +74,11 @@ class KnowledgeIndexRepositoryTest {
                     "V8__create_agent_conversation.sql",
                     "V9__support_embedding_model_rebuild.sql",
                     "V10__create_platform_experience_support.sql",
-                    "V11__add_conversation_agent_and_knowledge_import.sql")) {
+                    "V11__add_conversation_agent_and_knowledge_import.sql",
+                    "V12__add_agent_orchestration_and_tool_audit.sql",
+                    "V13__add_channels_and_open_platform.sql",
+                    "V14__add_quality_evaluation_and_customer_service.sql",
+                    "V15__add_operations_storage_and_archive.sql")) {
                 String sql = Files.readString(
                                 MIGRATION_DIRECTORY.resolve(migration),
                                 StandardCharsets.UTF_8)

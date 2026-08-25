@@ -48,6 +48,7 @@ describe('运行详情抽屉', () => {
             status: 'succeeded',
           }],
           citations: [],
+          knowledgeUsages: [],
         },
       },
     })

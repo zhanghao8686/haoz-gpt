@@ -15,6 +15,8 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
 import org.springframework.web.context.request.WebRequest;
 import org.springframework.web.method.annotation.HandlerMethodValidationException;
 import org.springframework.web.servlet.NoHandlerFoundException;
@@ -23,6 +25,11 @@ import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 @RestControllerAdvice
 public class HaozGptProblemDetailsHandler extends ResponseEntityExceptionHandler {
+
+    public static final String ERROR_TYPE_REQUEST_ATTRIBUTE =
+            HaozGptProblemDetailsHandler.class.getName() + ".errorType";
+    public static final String ERROR_DETAIL_REQUEST_ATTRIBUTE =
+            HaozGptProblemDetailsHandler.class.getName() + ".errorDetail";
 
     private static final Logger LOGGER = LoggerFactory.getLogger(HaozGptProblemDetailsHandler.class);
     private static final URI VALIDATION_FAILED_TYPE = URI.create("urn:haozgpt:problem:validation-failed");
@@ -251,9 +258,33 @@ public class HaozGptProblemDetailsHandler extends ResponseEntityExceptionHandler
         problemDetail.setProperty(
                 HaozGptRequestIdFilter.REQUEST_ID_MDC_KEY,
                 MDC.get(HaozGptRequestIdFilter.REQUEST_ID_MDC_KEY));
+        exposeAccessLogFacts(type, detail);
         return ResponseEntity.status(status)
                 .headers(headers)
                 .contentType(MediaType.APPLICATION_PROBLEM_JSON)
                 .body(problemDetail);
+    }
+
+    /**
+     * 将稳定错误类型和安全说明暴露给请求完成日志。
+     *
+     * @param type Problem Details 类型
+     * @param detail 安全错误说明
+     */
+    private void exposeAccessLogFacts(URI type, String detail) {
+        if (!(RequestContextHolder.getRequestAttributes()
+                instanceof ServletRequestAttributes attributes)) {
+            return;
+        }
+        String typeValue = type.toString();
+        String prefix = "urn:haozgpt:problem:";
+        attributes.getRequest().setAttribute(
+                ERROR_TYPE_REQUEST_ATTRIBUTE,
+                typeValue.startsWith(prefix)
+                        ? typeValue.substring(prefix.length())
+                        : typeValue);
+        attributes.getRequest().setAttribute(
+                ERROR_DETAIL_REQUEST_ATTRIBUTE,
+                detail);
     }
 }

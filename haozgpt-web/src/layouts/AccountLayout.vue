@@ -2,10 +2,15 @@
 import { ref } from 'vue'
 import {
   Activity,
+  ArchiveRestore,
   CircleAlert,
   CircleUserRound,
+  HardDrive,
+  KeyRound,
+  ListChecks,
   LoaderCircle,
   LogOut,
+  PlugZap,
   ServerCog,
 } from '@lucide/vue'
 import { useRouter } from 'vue-router'
@@ -54,18 +59,52 @@ async function logout(): Promise<void> {
     </header>
 
     <nav class="account-layout__nav" aria-label="账号管理">
-      <RouterLink to="/account/profile" data-testid="account-nav-profile">
-        <CircleUserRound :size="16" />
-        个人信息
-      </RouterLink>
-      <RouterLink to="/account/models" data-testid="account-nav-models">
-        <ServerCog :size="16" />
-        模型配置
-      </RouterLink>
-      <RouterLink to="/account/usage" data-testid="account-nav-usage">
-        <Activity :size="16" />
-        使用记录
-      </RouterLink>
+      <div class="account-layout__links">
+        <RouterLink to="/account/profile" data-testid="account-nav-profile">
+          <CircleUserRound :size="16" />
+          个人信息
+        </RouterLink>
+        <RouterLink to="/account/models" data-testid="account-nav-models">
+          <ServerCog :size="16" />
+          模型配置
+        </RouterLink>
+        <RouterLink to="/account/usage" data-testid="account-nav-usage">
+          <Activity :size="16" />
+          使用记录
+        </RouterLink>
+        <RouterLink to="/account/open-platform" data-testid="account-nav-open-platform">
+          <KeyRound :size="16" />
+          开放平台
+        </RouterLink>
+        <RouterLink
+          to="/account/operations/external-services"
+          data-testid="account-nav-external-services"
+        >
+          <PlugZap :size="16" />
+          外部服务
+        </RouterLink>
+        <RouterLink
+          to="/account/operations/tasks"
+          data-testid="account-nav-operation-tasks"
+        >
+          <ListChecks :size="16" />
+          运行任务
+        </RouterLink>
+        <RouterLink
+          to="/account/operations/storage"
+          data-testid="account-nav-storage-governance"
+        >
+          <HardDrive :size="16" />
+          存储治理
+        </RouterLink>
+        <RouterLink
+          to="/account/operations/archive"
+          data-testid="account-nav-archive-operations"
+        >
+          <ArchiveRestore :size="16" />
+          归档恢复
+        </RouterLink>
+      </div>
       <div class="account-layout__nav-spacer" />
       <p v-if="logoutError" class="account-layout__error" role="alert">
         <CircleAlert :size="14" />
@@ -148,12 +187,16 @@ async function logout(): Promise<void> {
 .account-layout__nav {
   min-height: 0;
   display: grid;
-  grid-template-rows: repeat(3, 38px) minmax(12px, 1fr) auto auto;
+  grid-template-rows: repeat(8, 38px) minmax(12px, 1fr) auto auto;
   align-content: start;
   gap: 4px;
   padding: 14px 10px;
   background: #ffffff;
   border-right: 1px solid var(--color-line);
+}
+
+.account-layout__links {
+  display: contents;
 }
 
 .account-layout__nav a,
@@ -225,11 +268,23 @@ async function logout(): Promise<void> {
 
   .account-layout__nav {
     grid-row: 2;
-    grid-template-columns: repeat(3, minmax(0, 1fr)) 44px;
+    grid-template-columns: minmax(0, 1fr) 44px;
     grid-template-rows: 38px auto;
+    overflow: hidden;
     padding: 5px 8px;
     border-right: 0;
     border-bottom: 1px solid var(--color-line);
+  }
+
+  .account-layout__links {
+    min-width: 0;
+    display: grid;
+    grid-column: 1;
+    grid-row: 1;
+    grid-auto-columns: minmax(72px, 1fr);
+    grid-auto-flow: column;
+    gap: 4px;
+    overflow-x: auto;
   }
 
   .account-layout__nav-spacer {
@@ -250,13 +305,24 @@ async function logout(): Promise<void> {
   }
 
   .account-layout__nav button {
-    grid-column: 4;
+    grid-column: 2;
     grid-row: 1;
     font-size: 0;
   }
 
   .account-layout__content {
     grid-row: 3;
+  }
+}
+
+@media (max-width: 480px) {
+  .account-layout__nav a {
+    font-size: 0;
+  }
+
+  .account-layout__nav a svg {
+    width: 17px;
+    height: 17px;
   }
 }
 </style>

@@ -63,6 +63,42 @@ describe('平台路由', () => {
 
     await router.push('/account/models')
     expect(router.currentRoute.value.meta.area).toBe('account')
+
+    await router.push('/account/open-platform?tab=logs')
+    expect(router.currentRoute.value.name).toBe('account-open-platform')
+    expect(router.currentRoute.value.meta.area).toBe('account')
+
+    await router.push('/account/operations/external-services')
+    expect(router.currentRoute.value.name).toBe('account-external-services')
+    expect(router.currentRoute.value.meta.area).toBe('account')
+
+    await router.push('/account/operations/tasks')
+    expect(router.currentRoute.value.name).toBe('account-operations-tasks')
+    expect(router.currentRoute.value.meta.area).toBe('account')
+
+    await router.push('/account/operations/storage')
+    expect(router.currentRoute.value.name).toBe('account-storage-governance')
+    expect(router.currentRoute.value.meta.area).toBe('account')
+
+    await router.push('/account/operations/archive')
+    expect(router.currentRoute.value.name).toBe('account-archive-operations')
+    expect(router.currentRoute.value.meta.area).toBe('account')
+
+    await router.push('/workbench/agents/7/channels')
+    expect(router.currentRoute.value.name).toBe('agent-channels')
+    expect(router.currentRoute.value.meta.area).toBe('workbench')
+
+    await router.push('/operations/analytics')
+    expect(router.currentRoute.value.name).toBe('operations-analytics')
+    expect(router.currentRoute.value.meta.area).toBe('operations')
+
+    await router.push('/operations/quality/feedback')
+    expect(router.currentRoute.value.name).toBe('operations-quality-feedback')
+    expect(router.currentRoute.value.meta.area).toBe('operations')
+
+    await router.push('/operations/customer-service')
+    expect(router.currentRoute.value.name).toBe('operations-customer-service')
+    expect(router.currentRoute.value.meta.area).toBe('operations')
   })
 
   it('未登录访问受保护资源时跳转登录并保留完整原地址', async () => {
@@ -89,6 +125,13 @@ describe('平台路由', () => {
     await router.push('/chat/9')
     await router.isReady()
     expect(router.currentRoute.value.name).toBe('public-chat')
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    await router.push('/c/web-key')
+    expect(router.currentRoute.value.name).toBe('public-channel-chat')
+
+    await router.push('/embed/embed-key')
+    expect(router.currentRoute.value.name).toBe('public-embed-chat')
     expect(fetchMock).not.toHaveBeenCalled()
 
     await router.push('/workbench/agents/0/workflow')

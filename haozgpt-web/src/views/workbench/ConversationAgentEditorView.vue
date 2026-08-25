@@ -32,6 +32,26 @@ interface KnowledgeBaseSummary {
   status: string
 }
 
+interface ToolSummary {
+  id: number
+  name: string
+  status: string
+  riskLevel?: string
+  defaultConfirmationPolicy?: string
+}
+
+interface ToolBinding {
+  toolId: number
+  confirmationPolicy: 'INHERIT' | 'NONE' | 'EACH_CALL'
+  toolOrder: number
+}
+
+interface AgentCapabilityView {
+  toolIds: number[]
+  tools: ToolBinding[]
+  skillIds: number[]
+}
+
 interface ConversationAgentDraft {
   id: number
   agentType: 'CONVERSATION'
@@ -49,6 +69,25 @@ interface ConversationAgentDraft {
   citationTokenBudget: number
   rerankModelConfigId?: number | null
   queryOptimization: boolean
+  enabled?: boolean
+  avatarStorageType?: string | null
+  avatarBucket?: string | null
+  avatarObjectKey?: string | null
+  temperature?: number
+  contextMessageCount?: number
+  topK?: number | null
+  sortStrategy?: string
+  knowledgeBindings?: Array<{
+    knowledgeBaseId: number
+    enabled: boolean
+    weight: number
+    priority: number
+    filterExpression: unknown
+  }>
+  intentRoutingEnabled?: boolean
+  intentModelConfigId?: number | null
+  fallbackPolicy?: string
+  fallbackMessage?: string | null
   updatedAt?: string
 }
 
@@ -67,6 +106,12 @@ const draft = ref<ConversationAgentDraft>()
 const chatModels = ref<ModelSummary[]>([])
 const rerankModels = ref<ModelSummary[]>([])
 const knowledgeBases = ref<KnowledgeBaseSummary[]>([])
+const tools = ref<ToolSummary[]>([])
+const capabilities = ref<AgentCapabilityView>({
+  toolIds: [],
+  tools: [],
+  skillIds: [],
+})
 const isLoading = ref(true)
 const isSaving = ref(false)
 const isPublishing = ref(false)
@@ -95,12 +140,22 @@ async function loadEditor(): Promise<void> {
   isLoading.value = true
   pageError.value = ''
   try {
-    const [draftResponse, providers, knowledgeResponse] = await Promise.all([
+    const [
+      draftResponse,
+      providers,
+      knowledgeResponse,
+      toolResponse,
+      capabilityResponse,
+    ] = await Promise.all([
       apiRequest<ConversationAgentDraft>(
         `/api/admin/v1/agents/${currentAgentId}/conversation-draft`,
       ),
       apiRequest<ProviderSummary[]>('/api/admin/v1/model-providers'),
       apiRequest<KnowledgeBaseSummary[]>('/api/admin/v1/knowledge-bases'),
+      apiRequest<ToolSummary[]>('/api/admin/v1/tools'),
+      apiRequest<AgentCapabilityView>(
+        `/api/admin/v1/agents/${currentAgentId}/capabilities`,
+      ),
     ])
     draft.value = draftResponse
     const models = providers.flatMap(provider => provider.models)
@@ -108,6 +163,8 @@ async function loadEditor(): Promise<void> {
     chatModels.value = models.filter(model => model.capability === 'CHAT')
     rerankModels.value = models.filter(model => model.capability === 'RERANK')
     knowledgeBases.value = knowledgeResponse.filter(item => item.status === 'ACTIVE')
+    tools.value = toolResponse
+    capabilities.value = capabilityResponse
   } catch (error) {
     pageError.value = apiErrorMessage(error, '无法加载对话 Agent 编辑器')
   } finally {
@@ -288,6 +345,8 @@ onBeforeRouteLeave(() =>
             :models="chatModels"
             :rerank-models="rerankModels"
             :knowledge-bases="knowledgeBases"
+            :tools="tools"
+            :capabilities="capabilities"
             @dirty="hasUnsavedChanges = $event"
             @saving="isSaving = $event"
             @saved="acceptSavedDraft"

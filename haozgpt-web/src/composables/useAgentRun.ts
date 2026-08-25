@@ -43,6 +43,16 @@ export interface ChatMessage {
   requestId?: string
   error?: string
   createdAt?: string
+  audioAttachments?: ChatAudioAttachment[]
+}
+
+export interface ChatAudioAttachment {
+  id: number
+  attachmentType: 'AUDIO_INPUT' | 'AUDIO_OUTPUT'
+  contentType: string
+  contentSize?: number
+  durationMs?: number
+  downloadUrl: string
 }
 
 export interface RunStep {
@@ -52,6 +62,35 @@ export interface RunStep {
   status: RunStepStatus
   summary?: string
   durationMs?: number
+}
+
+export interface RunIntent {
+  intentCode: string
+  method: string
+  targetType: string
+}
+
+export interface KnowledgeUsage {
+  knowledgeBaseId: number
+  retrievedCount: number
+  hitCount: number
+  citationCount: number
+  maximumScore?: number
+}
+
+export interface ToolConfirmation {
+  toolCallId: number
+  toolName: string
+  riskLevel: string
+  summary: string
+  expiresAt?: string
+  confirmationToken: string
+}
+
+export interface ToolConfirmationResult {
+  toolCallId: number
+  decision?: string
+  status: string
 }
 
 export interface RunProjection {
@@ -67,13 +106,18 @@ export interface RunProjection {
   requestId?: string
   steps: RunStep[]
   citations: ChatCitation[]
+  intent?: RunIntent
+  knowledgeUsages: KnowledgeUsage[]
+  pendingToolConfirmation?: ToolConfirmation
+  lastToolConfirmation?: ToolConfirmationResult
 }
 
 export interface AgentRunRequest {
   endpoint: string
-  body: Record<string, unknown>
+  body: Record<string, unknown> | FormData
   assistantMessage: ChatMessage
   credentials?: RequestCredentials
+  headers?: Record<string, string>
 }
 
 class AgentRunResponseError extends Error {
@@ -135,6 +179,7 @@ export function createRunProjection(): RunProjection {
     status: 'idle',
     steps: [],
     citations: [],
+    knowledgeUsages: [],
   }
 }
 
@@ -319,6 +364,9 @@ export function mergeAgentRunEvent(
     const nodeId = text(data.nodeId)
     const nodeType = text(data.nodeType)
     message.loadingStage = loadingStageForNode(nodeType, true)
+    if (nodeType === 'KNOWLEDGE') {
+      run.knowledgeUsages = knowledgeUsages(data.outputSummary ?? data.output)
+    }
     if (nodeId) {
       upsertRunStep(run, {
         nodeId,
@@ -329,6 +377,76 @@ export function mergeAgentRunEvent(
         durationMs: number(data.durationMs),
       })
     }
+    return
+  }
+
+  if (eventType === 'intent_detected') {
+    run.intent = {
+      intentCode: text(data.intentCode),
+      method: text(data.method),
+      targetType: text(data.targetType),
+    }
+    message.loadingStage = '已识别问题意图'
+    upsertRunStep(run, {
+      nodeId: 'intent-routing',
+      nodeType: 'INTENT',
+      label: '识别意图',
+      status: 'succeeded',
+      summary: `${run.intent.intentCode || '普通对话'} · ${run.intent.targetType || 'DEFAULT'}`,
+    })
+    return
+  }
+
+  if (eventType === 'knowledge_result') {
+    run.knowledgeUsages = knowledgeUsages(data)
+    message.loadingStage = '正在整理引用'
+    return
+  }
+
+  if (eventType === 'tool_confirmation_required') {
+    const toolCallId = number(data.toolCallId)
+    const confirmationToken = text(data.confirmationToken)
+    if (toolCallId === undefined || !confirmationToken) {
+      return
+    }
+    run.pendingToolConfirmation = {
+      toolCallId,
+      toolName: text(data.toolName) || '受控工具',
+      riskLevel: text(data.riskLevel) || 'UNKNOWN',
+      summary: text(data.summary) || '工具需要人工确认后才能执行',
+      expiresAt: optionalText(data.expiresAt),
+      confirmationToken,
+    }
+    message.loadingStage = '等待确认工具调用'
+    const nodeId = text(data.nodeId)
+    if (nodeId) {
+      upsertRunStep(run, {
+        nodeId,
+        nodeType: 'HTTP_TOOL',
+        label: '等待工具确认',
+        status: 'running',
+        summary: run.pendingToolConfirmation.toolName,
+      })
+    }
+    return
+  }
+
+  if (eventType === 'tool_confirmation_resolved') {
+    const toolCallId = number(data.toolCallId)
+    if (toolCallId === undefined) {
+      return
+    }
+    run.lastToolConfirmation = {
+      toolCallId,
+      decision: optionalText(data.decision),
+      status: text(data.status) || 'RESOLVED',
+    }
+    if (run.pendingToolConfirmation?.toolCallId === toolCallId) {
+      run.pendingToolConfirmation = undefined
+    }
+    message.loadingStage = run.lastToolConfirmation.status === 'APPROVED'
+      ? '工具已确认，正在继续执行'
+      : '工具确认未通过'
     return
   }
 
@@ -393,6 +511,15 @@ export function mergeAgentRunEvent(
     return
   }
 
+  if (eventType === 'run_cancelled') {
+    message.status = 'stopped'
+    message.loadingStage = undefined
+    message.durationMs = number(data.durationMs)
+    run.status = 'stopped'
+    run.durationMs = number(data.durationMs)
+    return
+  }
+
   if (eventType === 'run_failed') {
     const error = text(data.message ?? data.detail) || '本次回答失败，请重试'
     message.status = 'failed'
@@ -440,6 +567,10 @@ export function useAgentRun() {
     const handleUnauthorizedResponse = createUnauthorizedResponseHandler()
     controller = activeController
     const startedAt = request.assistantMessage.startedAt ?? Date.now()
+    const multipart = request.body instanceof FormData
+    const requestBody: BodyInit = multipart
+      ? request.body as FormData
+      : JSON.stringify(request.body)
 
     try {
       const response = await fetch(request.endpoint, {
@@ -447,9 +578,10 @@ export function useAgentRun() {
         credentials: request.credentials ?? 'include',
         headers: {
           Accept: 'text/event-stream',
-          'Content-Type': 'application/json',
+          ...(multipart ? {} : { 'Content-Type': 'application/json' }),
+          ...request.headers,
         },
-        body: JSON.stringify(request.body),
+        body: requestBody,
         signal: activeController.signal,
       })
       if (controller !== activeController) {
@@ -556,8 +688,12 @@ export function useAgentRun() {
   /**
    * 停止当前流式运行。
    */
-  function stop(): void {
-    controller?.abort()
+  async function stop(beforeAbort?: () => Promise<void>): Promise<void> {
+    try {
+      await beforeAbort?.()
+    } finally {
+      controller?.abort()
+    }
   }
 
   return {
@@ -681,6 +817,35 @@ function outputSummary(value: unknown): string | undefined {
 }
 
 /**
+ * 从知识节点安全摘要中提取库级使用事实。
+ *
+ * @param value 知识节点输出或摘要
+ * @return 知识库使用事实
+ */
+function knowledgeUsages(value: unknown): KnowledgeUsage[] {
+  const output = record(value)
+  const rawUsages = Array.isArray(output?.knowledgeBaseUsages)
+    ? output.knowledgeBaseUsages
+    : Array.isArray(value)
+      ? value
+      : []
+  return rawUsages.flatMap(item => {
+    const usage = record(item)
+    const knowledgeBaseId = number(usage?.knowledgeBaseId)
+    if (knowledgeBaseId === undefined) {
+      return []
+    }
+    return [{
+      knowledgeBaseId,
+      retrievedCount: number(usage?.retrievedCount) ?? 0,
+      hitCount: number(usage?.hitCount) ?? 0,
+      citationCount: number(usage?.citationCount) ?? 0,
+      maximumScore: number(usage?.maximumScore),
+    }]
+  })
+}
+
+/**
  * 新增未出现过的引用。
  *
  * @param citations 引用列表
@@ -725,6 +890,10 @@ function resetRun(run: RunProjection): void {
     errorType: undefined,
     failedNodeId: undefined,
     requestId: undefined,
+    intent: undefined,
+    knowledgeUsages: [],
+    pendingToolConfirmation: undefined,
+    lastToolConfirmation: undefined,
   })
 }
 

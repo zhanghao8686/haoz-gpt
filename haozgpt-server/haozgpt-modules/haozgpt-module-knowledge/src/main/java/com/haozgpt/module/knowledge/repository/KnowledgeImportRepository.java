@@ -69,7 +69,9 @@ public class KnowledgeImportRepository {
                                processing_mode, chunk_strategy, processing_parameters::text,
                                qa_model_config_id, preview_generation,
                                target_index_version, error_summary, expires_at,
-                               confirmed_at, created_at, updated_at
+                               confirmed_at, created_at, updated_at,
+                               parser_type, parser_service_config_id,
+                               parser_fallback_policy, parser_config_snapshot::text
                         FROM knowledge_import_batch
                         WHERE id = :batchId
                           AND created_by_user_id = :ownerId
@@ -100,6 +102,35 @@ public class KnowledgeImportRepository {
                         """)
                 .param("batchId", batchId)
                 .query(this::mapFile)
+                .list();
+    }
+
+    /**
+     * 查询当前仍存在的知识导入暂存文件对象引用。
+     *
+     * @return 暂存文件对象引用
+     */
+    public List<ImportFileStorageReference> findStorageReferences() {
+        return jdbcClient.sql(
+                        """
+                        SELECT id, batch_id, storage_type, bucket,
+                               object_key, content_size
+                        FROM knowledge_import_file
+                        WHERE storage_type = 'MINIO'
+                          AND BTRIM(bucket) <> ''
+                          AND BTRIM(object_key) <> ''
+                        ORDER BY id
+                        """)
+                .query((resultSet, rowNumber) ->
+                        new ImportFileStorageReference(
+                                resultSet.getLong("id"),
+                                resultSet.getLong("batch_id"),
+                                resultSet.getString("storage_type"),
+                                resultSet.getString("bucket"),
+                                resultSet.getString("object_key"),
+                                resultSet.getObject(
+                                        "content_size",
+                                        Long.class)))
                 .list();
     }
 
@@ -227,6 +258,43 @@ public class KnowledgeImportRepository {
             String chunkStrategy,
             String parametersJson,
             Long qaModelConfigId) {
+        return updateParameters(
+                batchId,
+                processingMode,
+                chunkStrategy,
+                parametersJson,
+                qaModelConfigId,
+                "LOCAL",
+                null,
+                "FAIL",
+                "{}");
+    }
+
+    /**
+     * 保存参数和固定解析器快照，并递增预览代次。
+     *
+     * @param batchId 批次主键
+     * @param processingMode 处理方式
+     * @param chunkStrategy 分块策略
+     * @param parametersJson 参数 JSON
+     * @param qaModelConfigId QA 模型主键
+     * @param parserType 解析器类型
+     * @param parserServiceConfigId 外部解析服务配置主键
+     * @param parserFallbackPolicy 解析失败回退策略
+     * @param parserConfigSnapshot 非敏感解析配置快照
+     * @return 更新后的批次
+     */
+    @Transactional
+    public ImportBatchRecord updateParameters(
+            long batchId,
+            String processingMode,
+            String chunkStrategy,
+            String parametersJson,
+            Long qaModelConfigId,
+            String parserType,
+            Long parserServiceConfigId,
+            String parserFallbackPolicy,
+            String parserConfigSnapshot) {
         ImportBatchRecord batch = lockBatch(batchId);
         requireMutable(batch);
         long generation = batch.previewGeneration() + 1;
@@ -238,6 +306,11 @@ public class KnowledgeImportRepository {
                             chunk_strategy = :chunkStrategy,
                             processing_parameters = CAST(:parametersJson AS JSONB),
                             qa_model_config_id = :qaModelConfigId,
+                            parser_type = :parserType,
+                            parser_service_config_id = :parserServiceConfigId,
+                            parser_fallback_policy = :parserFallbackPolicy,
+                            parser_config_snapshot =
+                                CAST(:parserConfigSnapshot AS JSONB),
                             preview_generation = :generation,
                             error_summary = NULL,
                             updated_at = CURRENT_TIMESTAMP
@@ -248,6 +321,10 @@ public class KnowledgeImportRepository {
                 .param("chunkStrategy", chunkStrategy)
                 .param("parametersJson", parametersJson)
                 .param("qaModelConfigId", qaModelConfigId)
+                .param("parserType", parserType)
+                .param("parserServiceConfigId", parserServiceConfigId)
+                .param("parserFallbackPolicy", parserFallbackPolicy)
+                .param("parserConfigSnapshot", parserConfigSnapshot)
                 .param("generation", generation)
                 .update();
         jdbcClient.sql(
@@ -839,14 +916,17 @@ public class KnowledgeImportRepository {
                                 knowledge_base_id, file_name, storage_type, bucket,
                                 object_key, content_type, content_size, content_hash,
                                 processing_status, processing_mode, chunk_strategy,
-                                processing_parameters, import_batch_id, qa_pair_count
+                                processing_parameters, import_batch_id, qa_pair_count,
+                                parser_type, parser_service_config_id,
+                                parser_config_snapshot
                             )
                             VALUES (
                                 :knowledgeBaseId, :fileName, :storageType, :bucket,
                                 :objectKey, :contentType, :contentSize, :contentHash,
                                 'PENDING', :processingMode, :chunkStrategy,
                                 CAST(:processingParameters AS JSONB), :batchId,
-                                :qaPairCount
+                                :qaPairCount, :parserType, :parserServiceConfigId,
+                                CAST(:parserConfigSnapshot AS JSONB)
                             )
                             RETURNING id
                             """)
@@ -863,6 +943,13 @@ public class KnowledgeImportRepository {
                     .param("processingParameters", batch.processingParameters())
                     .param("batchId", batchId)
                     .param("qaPairCount", file.qaPairCount())
+                    .param("parserType", batch.parserType())
+                    .param(
+                            "parserServiceConfigId",
+                            batch.parserServiceConfigId())
+                    .param(
+                            "parserConfigSnapshot",
+                            batch.parserConfigSnapshot())
                     .query(Long.class)
                     .single();
             documentIds.add(documentId);
@@ -1295,7 +1382,10 @@ public class KnowledgeImportRepository {
                         SELECT id, knowledge_base_id, status, processing_mode,
                                chunk_strategy, processing_parameters::text,
                                qa_model_config_id, preview_generation,
-                               idempotency_key, expires_at
+                               idempotency_key, expires_at,
+                               parser_type, parser_service_config_id,
+                               parser_fallback_policy,
+                               parser_config_snapshot::text
                         FROM knowledge_import_batch
                         WHERE id = :batchId
                           AND created_by_user_id = :ownerId
@@ -1313,7 +1403,11 @@ public class KnowledgeImportRepository {
                         resultSet.getObject("qa_model_config_id", Long.class),
                         resultSet.getLong("preview_generation"),
                         resultSet.getString("idempotency_key"),
-                        readInstant(resultSet, "expires_at")))
+                        readInstant(resultSet, "expires_at"),
+                        resultSet.getString("parser_type"),
+                        resultSet.getObject("parser_service_config_id", Long.class),
+                        resultSet.getString("parser_fallback_policy"),
+                        resultSet.getString("parser_config_snapshot")))
                 .optional()
                 .orElseThrow(() -> new IllegalArgumentException("导入批次不存在"));
     }
@@ -1560,7 +1654,9 @@ public class KnowledgeImportRepository {
                                processing_mode, chunk_strategy, processing_parameters::text,
                                qa_model_config_id, preview_generation,
                                target_index_version, error_summary, expires_at,
-                               confirmed_at, created_at, updated_at
+                               confirmed_at, created_at, updated_at,
+                               parser_type, parser_service_config_id,
+                               parser_fallback_policy, parser_config_snapshot::text
                         FROM knowledge_import_batch
                         WHERE id = :batchId
                         """)
@@ -1583,7 +1679,9 @@ public class KnowledgeImportRepository {
                                processing_mode, chunk_strategy, processing_parameters::text,
                                qa_model_config_id, preview_generation,
                                target_index_version, error_summary, expires_at,
-                               confirmed_at, created_at, updated_at
+                               confirmed_at, created_at, updated_at,
+                               parser_type, parser_service_config_id,
+                               parser_fallback_policy, parser_config_snapshot::text
                         FROM knowledge_import_batch
                         WHERE id = :batchId
                         FOR UPDATE
@@ -1630,7 +1728,11 @@ public class KnowledgeImportRepository {
                 readInstant(resultSet, "expires_at"),
                 readInstant(resultSet, "confirmed_at"),
                 readInstant(resultSet, "created_at"),
-                readInstant(resultSet, "updated_at"));
+                readInstant(resultSet, "updated_at"),
+                resultSet.getString("parser_type"),
+                resultSet.getObject("parser_service_config_id", Long.class),
+                resultSet.getString("parser_fallback_policy"),
+                resultSet.getString("parser_config_snapshot"));
     }
 
     /**
@@ -1719,7 +1821,68 @@ public class KnowledgeImportRepository {
             Instant expiresAt,
             Instant confirmedAt,
             Instant createdAt,
-            Instant updatedAt) {
+            Instant updatedAt,
+            String parserType,
+            Long parserServiceConfigId,
+            String parserFallbackPolicy,
+            String parserConfigSnapshot) {
+
+        /**
+         * 为旧调用方保留本地解析器默认构造方式。
+         *
+         * @param id 批次主键
+         * @param knowledgeBaseId 知识库主键
+         * @param ownerId 管理员主键
+         * @param status 批次状态
+         * @param processingMode 处理方式
+         * @param chunkStrategy 分块策略
+         * @param processingParameters 处理参数 JSON
+         * @param qaModelConfigId QA 模型主键
+         * @param previewGeneration 预览代次
+         * @param targetIndexVersion 目标索引版本
+         * @param errorSummary 错误摘要
+         * @param expiresAt 过期时间
+         * @param confirmedAt 确认时间
+         * @param createdAt 创建时间
+         * @param updatedAt 更新时间
+         */
+        public ImportBatchRecord(
+                long id,
+                long knowledgeBaseId,
+                long ownerId,
+                String status,
+                String processingMode,
+                String chunkStrategy,
+                String processingParameters,
+                Long qaModelConfigId,
+                long previewGeneration,
+                Long targetIndexVersion,
+                String errorSummary,
+                Instant expiresAt,
+                Instant confirmedAt,
+                Instant createdAt,
+                Instant updatedAt) {
+            this(
+                    id,
+                    knowledgeBaseId,
+                    ownerId,
+                    status,
+                    processingMode,
+                    chunkStrategy,
+                    processingParameters,
+                    qaModelConfigId,
+                    previewGeneration,
+                    targetIndexVersion,
+                    errorSummary,
+                    expiresAt,
+                    confirmedAt,
+                    createdAt,
+                    updatedAt,
+                    "LOCAL",
+                    null,
+                    "FAIL",
+                    "{}");
+        }
     }
 
     public record ImportFileRecord(
@@ -1741,6 +1904,15 @@ public class KnowledgeImportRepository {
             Long confirmedDocumentId,
             String errorSummary,
             Instant updatedAt) {
+    }
+
+    public record ImportFileStorageReference(
+            long fileId,
+            long batchId,
+            String storageType,
+            String bucket,
+            String objectKey,
+            Long contentSize) {
     }
 
     public record PreviewItemDraft(
@@ -1815,6 +1987,10 @@ public class KnowledgeImportRepository {
             Long qaModelConfigId,
             long previewGeneration,
             String idempotencyKey,
-            Instant expiresAt) {
+            Instant expiresAt,
+            String parserType,
+            Long parserServiceConfigId,
+            String parserFallbackPolicy,
+            String parserConfigSnapshot) {
     }
 }

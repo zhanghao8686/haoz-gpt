@@ -139,6 +139,48 @@ class WorkflowValidatorTest {
                         "{\"knowledgeBaseIds\":[11],\"queryOptimization\":\"yes\"}",
                         "KNOWLEDGE 节点问题优化设置必须是布尔值"),
                 Arguments.of(
+                        "KNOWLEDGE",
+                        "{\"knowledgeBaseIds\":[11],\"topK\":0}",
+                        "KNOWLEDGE 节点 TopK 必须在 1 到 100 之间"),
+                Arguments.of(
+                        "KNOWLEDGE",
+                        "{\"knowledgeBaseIds\":[11],\"minimumRelevance\":1.1}",
+                        "KNOWLEDGE 节点最低相关度必须在 0 到 1 之间"),
+                Arguments.of(
+                        "KNOWLEDGE",
+                        "{\"knowledgeBaseIds\":[11],\"sortStrategy\":\"RANDOM\"}",
+                        "KNOWLEDGE 节点排序策略不受支持"),
+                Arguments.of(
+                        "KNOWLEDGE",
+                        """
+                        {
+                          "knowledgeBaseIds":[11],
+                          "knowledgeBindings":[{
+                            "knowledgeBaseId":12,
+                            "enabled":true,
+                            "weight":1,
+                            "priority":0,
+                            "filterExpression":{}
+                          }]
+                        }
+                        """,
+                        "KNOWLEDGE 节点绑定必须属于所选知识库"),
+                Arguments.of(
+                        "KNOWLEDGE",
+                        """
+                        {
+                          "knowledgeBaseIds":[11],
+                          "knowledgeBindings":[{
+                            "knowledgeBaseId":11,
+                            "enabled":true,
+                            "weight":1,
+                            "priority":0,
+                            "filterExpression":{"fileNames":[""]}
+                          }]
+                        }
+                        """,
+                        "fileNames 必须是不重复的非空文本"),
+                Arguments.of(
                         "CONDITION",
                         "{\"field\":\"status\",\"value\":\"ok\"}",
                         "CONDITION 节点操作符不能为空"),

@@ -7,8 +7,10 @@ import java.util.concurrent.Executors;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.scheduling.annotation.EnableScheduling;
 
 @Configuration(proxyBeanMethods = false)
+@EnableScheduling
 public class AgentModuleConfiguration {
 
     /**
@@ -34,6 +36,6 @@ public class AgentModuleConfiguration {
         return new WorkflowExecutor(
                 agentRunExecutor,
                 Duration.ofMinutes(10),
-                Duration.ofSeconds(120));
+                Duration.ofMinutes(6));
     }
 }

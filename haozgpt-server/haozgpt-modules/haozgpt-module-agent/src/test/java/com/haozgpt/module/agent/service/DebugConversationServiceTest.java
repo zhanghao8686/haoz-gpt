@@ -16,6 +16,7 @@ import com.haozgpt.module.agent.repository.mapper.AgentConversationMapper;
 import com.haozgpt.module.agent.repository.mapper.AgentConversationMapper.DebugConversationRow;
 import com.haozgpt.module.agent.repository.mapper.AgentMessageMapper;
 import com.haozgpt.module.agent.repository.mapper.AgentMessageMapper.PortalMessageRow;
+import com.haozgpt.module.system.api.ArchiveReferenceGuardApi;
 import com.haozgpt.module.system.api.CurrentAdministratorApi;
 import com.haozgpt.web.error.HaozGptProblemException;
 import java.time.OffsetDateTime;
@@ -46,6 +47,9 @@ class DebugConversationServiceTest {
     @Mock
     private AgentMessageMapper messageMapper;
 
+    @Mock
+    private ArchiveReferenceGuardApi archiveReferenceGuardApi;
+
     private final ObjectMapper objectMapper = new ObjectMapper();
     private DebugConversationService service;
 
@@ -61,6 +65,7 @@ class DebugConversationServiceTest {
                 agentRunService,
                 conversationMapper,
                 messageMapper,
+                archiveReferenceGuardApi,
                 objectMapper);
     }
 
@@ -162,6 +167,28 @@ class DebugConversationServiceTest {
         service.delete(3L, 17L);
 
         verify(conversationMapper).deleteById(17L);
+    }
+
+    /**
+     * 验证调试会话仍被冷存储归档子记录引用时拒绝物理删除。
+     */
+    @Test
+    void rejectsDeletingDebugConversationReferencedByArchivedResources() {
+        when(currentAdministratorApi.currentAdministratorId()).thenReturn(7L);
+        when(conversationMapper.selectOwnedDebugConversationForUpdate(3L, 17L, 7L))
+                .thenReturn(conversation(5L));
+        when(conversationMapper.hasRunningRun(17L)).thenReturn(false);
+        when(archiveReferenceGuardApi.hasExternalReferences(
+                "AGENT_CONVERSATION",
+                "17")).thenReturn(true);
+
+        assertThatThrownBy(() -> service.delete(3L, 17L))
+                .isInstanceOfSatisfying(
+                        HaozGptProblemException.class,
+                        exception -> assertThat(exception.type())
+                                .isEqualTo("conversation-archive-reference"));
+
+        verify(conversationMapper, never()).deleteById(17L);
     }
 
     /**

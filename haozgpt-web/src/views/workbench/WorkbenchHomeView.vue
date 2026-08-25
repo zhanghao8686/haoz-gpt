@@ -1,12 +1,17 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { onMounted, ref } from 'vue'
 import {
   Archive,
   Bot,
   Braces,
+  ChevronLeft,
+  ChevronRight,
   ExternalLink,
   LoaderCircle,
+  Power,
+  PowerOff,
   Plus,
+  RadioTower,
   Search,
   Settings2,
   Wrench,
@@ -22,6 +27,7 @@ interface AgentSummary {
   name: string
   description?: string
   status: string
+  enabled: boolean
   agentType: AgentType
   draftVersion: number
   updatedAt?: string
@@ -39,23 +45,27 @@ interface AgentListItem extends AgentSummary {
   publication?: PublicationSummary
 }
 
+interface AgentPage {
+  page: number
+  size: number
+  total: number
+  totalPages: number
+  items: AgentSummary[]
+}
+
 const agents = ref<AgentListItem[]>([])
 const searchQuery = ref('')
 const typeFilter = ref<'ALL' | AgentType>('ALL')
+const enabledFilter = ref('')
+const statusFilter = ref('')
+const currentPage = ref(1)
+const pageSize = 20
+const total = ref(0)
+const totalPages = ref(0)
 const isLoading = ref(true)
 const archivingId = ref<number>()
+const togglingId = ref<number>()
 const pageError = ref('')
-
-const filteredAgents = computed(() => {
-  const query = searchQuery.value.trim().toLocaleLowerCase()
-  return agents.value.filter(agent => {
-    const matchesType = typeFilter.value === 'ALL' || agent.agentType === typeFilter.value
-    const matchesQuery = !query
-      || agent.name.toLocaleLowerCase().includes(query)
-      || agent.description?.toLocaleLowerCase().includes(query)
-    return matchesType && matchesQuery
-  })
-})
 
 /**
  * 查询 Agent 列表及各自当前发布状态。
@@ -64,8 +74,28 @@ async function loadAgents(): Promise<void> {
   isLoading.value = true
   pageError.value = ''
   try {
-    const drafts = await apiRequest<AgentSummary[]>('/api/admin/v1/agents')
-    agents.value = await Promise.all(drafts.map(async agent => {
+    const query = new URLSearchParams({
+      page: String(currentPage.value),
+      size: String(pageSize),
+    })
+    const keyword = searchQuery.value.trim()
+    if (keyword) {
+      query.set('keyword', keyword)
+    }
+    if (typeFilter.value !== 'ALL') {
+      query.set('agentType', typeFilter.value)
+    }
+    if (enabledFilter.value) {
+      query.set('enabled', enabledFilter.value)
+    }
+    if (statusFilter.value) {
+      query.set('status', statusFilter.value)
+    }
+    const page = await apiRequest<AgentPage>(`/api/admin/v1/agents?${query}`)
+    currentPage.value = page.page
+    total.value = page.total
+    totalPages.value = page.totalPages
+    agents.value = await Promise.all(page.items.map(async agent => {
       try {
         const publication = await apiRequest<PublicationSummary>(
           `/api/admin/v1/agents/${agent.id}/publication`,
@@ -83,6 +113,64 @@ async function loadAgents(): Promise<void> {
   } finally {
     isLoading.value = false
   }
+}
+
+/**
+ * 从第一页应用当前查询条件。
+ */
+async function applyFilters(): Promise<void> {
+  currentPage.value = 1
+  await loadAgents()
+}
+
+/**
+ * 更新 Agent 类型筛选。
+ *
+ * @param value Agent 类型
+ */
+async function selectType(value: 'ALL' | AgentType): Promise<void> {
+  typeFilter.value = value
+  await applyFilters()
+}
+
+/**
+ * 切换 Agent 是否允许创建新运行。
+ *
+ * @param agent Agent 列表项
+ */
+async function toggleAgent(agent: AgentListItem): Promise<void> {
+  if (
+    togglingId.value !== undefined
+    || (agent.enabled && !confirm(`停用 Agent“${agent.name}”？新的调试和对话请求将被拒绝。`))
+  ) {
+    return
+  }
+  togglingId.value = agent.id
+  pageError.value = ''
+  try {
+    await apiRequest<AgentSummary>(`/api/admin/v1/agents/${agent.id}/enabled`, {
+      method: 'PUT',
+      body: JSON.stringify({ enabled: !agent.enabled }),
+    })
+    agent.enabled = !agent.enabled
+  } catch (error) {
+    pageError.value = apiErrorMessage(error, agent.enabled ? '停用 Agent 失败' : '启用 Agent 失败')
+  } finally {
+    togglingId.value = undefined
+  }
+}
+
+/**
+ * 跳转到指定分页。
+ *
+ * @param page 目标页码
+ */
+async function goToPage(page: number): Promise<void> {
+  if (page < 1 || page > totalPages.value || page === currentPage.value) {
+    return
+  }
+  currentPage.value = page
+  await loadAgents()
 }
 
 /**
@@ -145,16 +233,18 @@ onMounted(loadAgents)
     </header>
 
     <div class="workbench-home__toolbar">
-      <label>
+      <form data-testid="agent-search-form" @submit.prevent="applyFilters">
+        <label>
         <Search :size="15" />
         <input v-model="searchQuery" type="search" placeholder="搜索 Agent" aria-label="搜索 Agent" />
-      </label>
+        </label>
+      </form>
       <div class="workbench-home__filters" aria-label="Agent 类型筛选">
         <button
           type="button"
           data-testid="agent-filter-all"
           :class="{ active: typeFilter === 'ALL' }"
-          @click="typeFilter = 'ALL'"
+          @click="selectType('ALL')"
         >
           全部
         </button>
@@ -162,7 +252,7 @@ onMounted(loadAgents)
           type="button"
           data-testid="agent-filter-conversation"
           :class="{ active: typeFilter === 'CONVERSATION' }"
-          @click="typeFilter = 'CONVERSATION'"
+          @click="selectType('CONVERSATION')"
         >
           对话
         </button>
@@ -170,12 +260,32 @@ onMounted(loadAgents)
           type="button"
           data-testid="agent-filter-workflow"
           :class="{ active: typeFilter === 'WORKFLOW' }"
-          @click="typeFilter = 'WORKFLOW'"
+          @click="selectType('WORKFLOW')"
         >
           工作流
         </button>
       </div>
-      <span>{{ filteredAgents.length }} 个 Agent</span>
+      <select
+        v-model="enabledFilter"
+        name="agentEnabledFilter"
+        aria-label="Agent 启停筛选"
+        @change="applyFilters"
+      >
+        <option value="">全部启停状态</option>
+        <option value="true">已启用</option>
+        <option value="false">已停用</option>
+      </select>
+      <select
+        v-model="statusFilter"
+        name="agentStatusFilter"
+        aria-label="Agent 状态筛选"
+        @change="applyFilters"
+      >
+        <option value="">未归档</option>
+        <option value="DRAFT">草稿</option>
+        <option value="ARCHIVED">已归档</option>
+      </select>
+      <span>{{ total }} 个 Agent</span>
     </div>
 
     <div v-if="isLoading" class="workbench-home__state" aria-live="polite">
@@ -183,14 +293,14 @@ onMounted(loadAgents)
       正在加载 Agent
     </div>
 
-    <div v-else-if="!filteredAgents.length" class="workbench-home__state">
+    <div v-else-if="!agents.length" class="workbench-home__state">
       <Bot :size="25" />
       <strong>{{ searchQuery ? '没有匹配的 Agent' : '还没有 Agent' }}</strong>
       <RouterLink v-if="!searchQuery" to="/workbench/agents/new">创建第一个 Agent</RouterLink>
     </div>
 
     <div v-else class="agent-list" aria-label="Agent 列表">
-      <article v-for="agent in filteredAgents" :key="agent.id">
+      <article v-for="agent in agents" :key="agent.id">
         <span class="agent-list__icon"><Bot :size="19" /></span>
         <div class="agent-list__body">
           <div>
@@ -202,6 +312,7 @@ onMounted(loadAgents)
               线上 v{{ agent.publication.versionNo }}
             </span>
             <span v-else class="status">未发布</span>
+            <span v-if="!agent.enabled" class="status status--disabled">已停用</span>
           </div>
           <p>{{ agent.description || '尚未填写 Agent 说明' }}</p>
           <small>
@@ -210,6 +321,18 @@ onMounted(loadAgents)
           </small>
         </div>
         <div class="agent-list__actions">
+          <button
+            type="button"
+            :data-testid="`toggle-agent-${agent.id}`"
+            :title="agent.enabled ? '停用 Agent' : '启用 Agent'"
+            :aria-label="agent.enabled ? `停用 ${agent.name}` : `启用 ${agent.name}`"
+            :disabled="togglingId !== undefined"
+            @click="toggleAgent(agent)"
+          >
+            <LoaderCircle v-if="togglingId === agent.id" class="spin" :size="15" />
+            <PowerOff v-else-if="agent.enabled" :size="15" />
+            <Power v-else :size="15" />
+          </button>
           <RouterLink
             v-if="agent.publication"
             :to="`/portal`"
@@ -224,6 +347,13 @@ onMounted(loadAgents)
             :aria-label="`配置 Agent ${agent.name}`"
           >
             <Settings2 :size="15" />
+          </RouterLink>
+          <RouterLink
+            :to="`/workbench/agents/${agent.id}/channels`"
+            title="渠道管理"
+            :aria-label="`管理 ${agent.name} 的渠道`"
+          >
+            <RadioTower :size="15" />
           </RouterLink>
           <button
             type="button"
@@ -243,6 +373,30 @@ onMounted(loadAgents)
         </div>
       </article>
     </div>
+
+    <nav v-if="totalPages > 1" class="workbench-home__pagination" aria-label="Agent 分页">
+      <button
+        type="button"
+        data-testid="agent-previous-page"
+        title="上一页"
+        aria-label="上一页"
+        :disabled="currentPage <= 1 || isLoading"
+        @click="goToPage(currentPage - 1)"
+      >
+        <ChevronLeft :size="15" />
+      </button>
+      <span>第 {{ currentPage }} / {{ totalPages }} 页</span>
+      <button
+        type="button"
+        data-testid="agent-next-page"
+        title="下一页"
+        aria-label="下一页"
+        :disabled="currentPage >= totalPages || isLoading"
+        @click="goToPage(currentPage + 1)"
+      >
+        <ChevronRight :size="15" />
+      </button>
+    </nav>
 
     <p v-if="pageError" class="workbench-home__error" role="alert">{{ pageError }}</p>
   </section>
@@ -317,6 +471,10 @@ onMounted(loadAgents)
   padding: 18px 0 12px;
 }
 
+.workbench-home__toolbar form {
+  width: min(320px, 100%);
+}
+
 .workbench-home__toolbar label {
   width: min(320px, 100%);
   height: 36px;
@@ -328,6 +486,16 @@ onMounted(loadAgents)
   background: #ffffff;
   border: 1px solid var(--color-line);
   border-radius: 6px;
+}
+
+.workbench-home__toolbar select {
+  min-height: 36px;
+  padding: 0 9px;
+  color: #5e6a7b;
+  background: #ffffff;
+  border: 1px solid var(--color-line);
+  border-radius: 6px;
+  font-size: 9px;
 }
 
 .workbench-home__toolbar input {
@@ -439,6 +607,11 @@ onMounted(loadAgents)
   background: #e2f3ef;
 }
 
+.status--disabled {
+  color: #9a4a43;
+  background: #fff0ee;
+}
+
 .agent-list p {
   margin: 4px 0 0;
   overflow: hidden;
@@ -505,6 +678,31 @@ onMounted(loadAgents)
   font-size: 10px;
 }
 
+.workbench-home__pagination {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 14px;
+  color: var(--color-muted);
+  font-size: 9px;
+}
+
+.workbench-home__pagination button {
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  color: #596679;
+  background: #ffffff;
+  border: 1px solid var(--color-line);
+  border-radius: 5px;
+}
+
+.workbench-home__pagination button:disabled {
+  opacity: 0.45;
+}
+
 @media (max-width: 760px) {
   .workbench-home {
     padding: 24px 16px 36px;
@@ -522,6 +720,10 @@ onMounted(loadAgents)
     align-items: stretch;
     flex-direction: column;
     gap: 8px;
+  }
+
+  .workbench-home__toolbar select {
+    width: 100%;
   }
 
   .workbench-home__filters {

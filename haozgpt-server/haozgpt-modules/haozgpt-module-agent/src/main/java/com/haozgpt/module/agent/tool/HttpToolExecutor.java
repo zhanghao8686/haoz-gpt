@@ -65,11 +65,15 @@ public class HttpToolExecutor {
                     client.send(request, HttpResponse.BodyHandlers.ofInputStream());
             if (response.statusCode() >= 300 && response.statusCode() < 400) {
                 closeQuietly(response.body());
-                throw executionFailed("HTTP 工具不允许重定向");
+                throw responseFailed(
+                        response.statusCode(),
+                        "HTTP 工具不允许重定向");
             }
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
                 closeQuietly(response.body());
-                throw executionFailed("HTTP 工具返回非成功状态");
+                throw responseFailed(
+                        response.statusCode(),
+                        "HTTP 工具返回非成功状态");
             }
             byte[] responseBody = readLimited(response.body(), tool.maxResponseBytes());
             JsonNode output = extractOutput(
@@ -245,6 +249,21 @@ public class HttpToolExecutor {
                 "http-tool-execution-failed",
                 "HTTP 工具执行失败",
                 detail);
+    }
+
+    /**
+     * 创建保留上游状态且沿用稳定 Problem 的响应错误。
+     *
+     * @param httpStatus 上游 HTTP 状态
+     * @param detail 错误说明
+     * @return HTTP 工具响应错误
+     */
+    private HttpToolResponseException responseFailed(
+            int httpStatus,
+            String detail) {
+        return new HttpToolResponseException(
+                httpStatus,
+                executionFailed(detail));
     }
 
     public record HttpToolRuntimeConfiguration(

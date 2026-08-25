@@ -5,10 +5,13 @@ set -euo pipefail
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PROJECT_NAME="haozgpt-verify-${RANDOM}-${$}"
 PERSISTENCE_MARKER="haozgpt-minio-persistence-${PROJECT_NAME}"
+ARCHIVE_PERSISTENCE_MARKER="haozgpt-archive-persistence-${PROJECT_NAME}"
 
 export HAOZGPT_DB_PASSWORD="verify-database-password"
 export HAOZGPT_STORAGE_ACCESS_KEY="verify-minio-user"
 export HAOZGPT_STORAGE_SECRET_KEY="verify-minio-secret-password"
+export HAOZGPT_ARCHIVE_BUCKET="haozgpt-archive"
+export HAOZGPT_ARCHIVE_WORKER_ENABLED=false
 export HAOZGPT_MASTER_KEY="MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
 export HAOZGPT_ADMIN_PASSWORD="verify-administrator-password"
 export HAOZGPT_VECTOR_DIMENSION=3
@@ -52,6 +55,7 @@ compose exec -T model-mock node -e \
 compose run --rm --entrypoint /bin/sh minio-init -c "
   mc alias set local http://minio:9000 \"\${MINIO_ROOT_USER}\" \"\${MINIO_ROOT_PASSWORD}\" >/dev/null
   printf '%s' '${PERSISTENCE_MARKER}' | mc pipe \"local/\${HAOZGPT_STORAGE_BUCKET}/verification/persistence.txt\" >/dev/null
+  printf '%s' '${ARCHIVE_PERSISTENCE_MARKER}' | mc pipe \"local/\${HAOZGPT_ARCHIVE_BUCKET}/verification/persistence.txt\" >/dev/null
 "
 
 compose rm -sf minio
@@ -60,6 +64,7 @@ compose up -d --wait minio
 compose run --rm --entrypoint /bin/sh minio-init -c "
   mc alias set local http://minio:9000 \"\${MINIO_ROOT_USER}\" \"\${MINIO_ROOT_PASSWORD}\" >/dev/null
   test \"\$(mc cat \"local/\${HAOZGPT_STORAGE_BUCKET}/verification/persistence.txt\")\" = '${PERSISTENCE_MARKER}'
+  test \"\$(mc cat \"local/\${HAOZGPT_ARCHIVE_BUCKET}/verification/persistence.txt\")\" = '${ARCHIVE_PERSISTENCE_MARKER}'
 "
 
 HAOZGPT_E2E_FULLSTACK=true \

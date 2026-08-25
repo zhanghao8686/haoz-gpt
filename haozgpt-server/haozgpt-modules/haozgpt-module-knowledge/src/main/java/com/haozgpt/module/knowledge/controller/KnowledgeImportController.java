@@ -188,7 +188,10 @@ public class KnowledgeImportController {
             @Min(1) @Max(16000) int maxTokens,
             @Min(0) int overlapTokens,
             @Size(max = 200) String delimiterText,
-            @Positive Long qaModelConfigId) {
+            @Positive Long qaModelConfigId,
+            String parserType,
+            @Positive Long parserServiceConfigId,
+            String parserFallbackPolicy) {
 
         /**
          * 转换为导入参数命令。
@@ -202,7 +205,10 @@ public class KnowledgeImportController {
                     maxTokens,
                     overlapTokens,
                     delimiterText,
-                    qaModelConfigId);
+                    qaModelConfigId,
+                    parserType,
+                    parserServiceConfigId,
+                    parserFallbackPolicy);
         }
     }
 }

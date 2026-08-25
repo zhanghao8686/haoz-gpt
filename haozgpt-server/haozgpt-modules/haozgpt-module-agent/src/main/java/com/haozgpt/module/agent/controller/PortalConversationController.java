@@ -17,9 +17,13 @@ import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
+import java.io.InputStream;
 import java.util.List;
+import org.springframework.core.io.InputStreamResource;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -29,8 +33,10 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 @Tag(name = "门户会话")
@@ -148,6 +154,69 @@ public class PortalConversationController {
                 conversationId,
                 request.message(),
                 HaozGptRequestIdFilter.currentRequestId(requestId));
+    }
+
+    /**
+     * 上传语音、完成识别后使用转写文本发起运行。
+     *
+     * @param conversationId 会话主键
+     * @param audioFile 上传音频
+     * @param requestId 可选请求标识
+     * @return SSE 事件流
+     */
+    @Operation(summary = "运行门户语音会话")
+    @ApiResponse(
+            responseCode = "200",
+            description = "语音识别后的运行事件流",
+            content = @Content(
+                    mediaType = MediaType.TEXT_EVENT_STREAM_VALUE,
+                    schema = @Schema(
+                            implementation =
+                                    AgentRunController.AgentRunEventSchema.class)))
+    @PostMapping(
+            path = "/conversations/{conversationId}/voice-runs",
+            consumes = MediaType.MULTIPART_FORM_DATA_VALUE,
+            produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public SseEmitter startVoiceRun(
+            @PathVariable("conversationId") long conversationId,
+            @RequestPart("audio") MultipartFile audioFile,
+            @RequestHeader(
+                    name = HaozGptRequestIdFilter.REQUEST_ID_HEADER,
+                    required = false) String requestId) {
+        return conversationService.startVoiceRun(
+                conversationId,
+                audioFile,
+                HaozGptRequestIdFilter.currentRequestId(requestId));
+    }
+
+    /**
+     * 下载当前管理员拥有的门户语音附件。
+     *
+     * @param conversationId 会话主键
+     * @param attachmentId 附件主键
+     * @return 音频响应
+     */
+    @Operation(summary = "下载门户语音附件")
+    @GetMapping(
+            path = "/conversations/{conversationId}/attachments/{attachmentId}")
+    public ResponseEntity<InputStreamResource> downloadAudioAttachment(
+            @PathVariable("conversationId") long conversationId,
+            @PathVariable("attachmentId") long attachmentId) {
+        var audio = conversationService.openAudioAttachment(
+                conversationId,
+                attachmentId);
+        InputStream inputStream = audio.inputStream();
+        MediaType contentType;
+        try {
+            contentType = MediaType.parseMediaType(audio.contentType());
+        } catch (IllegalArgumentException exception) {
+            contentType = MediaType.APPLICATION_OCTET_STREAM;
+        }
+        return ResponseEntity.ok()
+                .cacheControl(CacheControl.noStore())
+                .contentType(contentType)
+                .contentLength(audio.contentSize())
+                .body(new InputStreamResource(inputStream));
     }
 
     @Schema(name = "PortalConversationCreateRequest")

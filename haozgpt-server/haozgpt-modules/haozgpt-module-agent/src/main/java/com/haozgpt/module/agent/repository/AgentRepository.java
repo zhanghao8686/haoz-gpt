@@ -1,11 +1,16 @@
 package com.haozgpt.module.agent.repository;
 
+import com.baomidou.mybatisplus.core.metadata.IPage;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.haozgpt.module.agent.repository.mapper.AgentDefinitionMapper;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.math.BigDecimal;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 
@@ -13,14 +18,29 @@ import org.springframework.stereotype.Repository;
 public class AgentRepository {
 
     private final JdbcClient jdbcClient;
+    private final AgentDefinitionMapper agentDefinitionMapper;
 
     /**
      * 创建 Agent 仓储。
      *
      * @param jdbcClient JDBC 客户端
+     * @param agentDefinitionMapper Agent 管理 Mapper
      */
-    public AgentRepository(JdbcClient jdbcClient) {
+    @Autowired
+    public AgentRepository(
+            JdbcClient jdbcClient,
+            AgentDefinitionMapper agentDefinitionMapper) {
         this.jdbcClient = jdbcClient;
+        this.agentDefinitionMapper = agentDefinitionMapper;
+    }
+
+    /**
+     * 创建不使用管理分页的测试仓储。
+     *
+     * @param jdbcClient JDBC 客户端
+     */
+    AgentRepository(JdbcClient jdbcClient) {
+        this(jdbcClient, null);
     }
 
     /**
@@ -41,7 +61,8 @@ public class AgentRepository {
     public List<AgentRecord> findAllAgents(String agentType) {
         return jdbcClient.sql(
                         """
-                        SELECT id, name, description, status, agent_type,
+                        SELECT id, name, description, status, agent_type, enabled,
+                               avatar_storage_type, avatar_bucket, avatar_object_key,
                                model_config_id,
                                system_prompt, draft_version, updated_at
                         FROM agent_definition
@@ -56,6 +77,52 @@ public class AgentRepository {
     }
 
     /**
+     * 查询当前配置完整的 Agent 头像对象引用。
+     *
+     * @return Agent 头像对象引用
+     */
+    public List<AgentAvatarStorageReference> findAvatarStorageReferences() {
+        return jdbcClient.sql(
+                        """
+                        SELECT id, avatar_storage_type,
+                               avatar_bucket, avatar_object_key
+                        FROM agent_definition
+                        WHERE avatar_storage_type = 'MINIO'
+                          AND BTRIM(avatar_bucket) <> ''
+                          AND BTRIM(avatar_object_key) <> ''
+                        ORDER BY id
+                        """)
+                .query((resultSet, rowNumber) ->
+                        new AgentAvatarStorageReference(
+                                resultSet.getLong("id"),
+                                resultSet.getString(
+                                        "avatar_storage_type"),
+                                resultSet.getString("avatar_bucket"),
+                                resultSet.getString("avatar_object_key")))
+                .list();
+    }
+
+    /**
+     * 按管理筛选条件分页查询 Agent。
+     *
+     * @param query 分页筛选条件
+     * @return Agent 分页记录
+     */
+    public AgentPageRecord findAgentPage(AgentPageQuery query) {
+        Page<AgentRecord> page =
+                new Page<>(query.offset() / query.limit() + 1L, query.limit());
+        IPage<AgentRecord> result = agentDefinitionMapper.selectManagementPage(
+                page,
+                query.keyword(),
+                query.agentType(),
+                query.enabled(),
+                query.status(),
+                query.updatedFrom(),
+                query.updatedTo());
+        return new AgentPageRecord(result.getRecords(), result.getTotal());
+    }
+
+    /**
      * 按主键查询 Agent 草稿。
      *
      * @param agentId Agent 主键
@@ -64,7 +131,8 @@ public class AgentRepository {
     public Optional<AgentRecord> findAgent(long agentId) {
         return jdbcClient.sql(
                         """
-                        SELECT id, name, description, status, agent_type,
+                        SELECT id, name, description, status, agent_type, enabled,
+                               avatar_storage_type, avatar_bucket, avatar_object_key,
                                model_config_id,
                                system_prompt, draft_version, updated_at
                         FROM agent_definition
@@ -103,12 +171,14 @@ public class AgentRepository {
         return jdbcClient.sql(
                         """
                         INSERT INTO agent_definition (
-                            name, description, status, agent_type, model_config_id,
-                            system_prompt, draft_version
+                            name, description, status, agent_type, enabled,
+                            avatar_storage_type, avatar_bucket, avatar_object_key,
+                            model_config_id, system_prompt, draft_version
                         )
                         VALUES (
-                            :name, :description, :status, :agentType, :modelConfigId,
-                            :systemPrompt, :draftVersion
+                            :name, :description, :status, :agentType, :enabled,
+                            :avatarStorageType, :avatarBucket, :avatarObjectKey,
+                            :modelConfigId, :systemPrompt, :draftVersion
                         )
                         RETURNING id
                         """)
@@ -116,6 +186,10 @@ public class AgentRepository {
                 .param("description", agent.description())
                 .param("status", agent.status())
                 .param("agentType", agent.agentType())
+                .param("enabled", agent.enabled())
+                .param("avatarStorageType", agent.avatarStorageType())
+                .param("avatarBucket", agent.avatarBucket())
+                .param("avatarObjectKey", agent.avatarObjectKey())
                 .param("modelConfigId", agent.modelConfigId())
                 .param("systemPrompt", agent.systemPrompt())
                 .param("draftVersion", agent.draftVersion())
@@ -135,6 +209,9 @@ public class AgentRepository {
                         UPDATE agent_definition
                         SET name = :name,
                             description = :description,
+                            avatar_storage_type = :avatarStorageType,
+                            avatar_bucket = :avatarBucket,
+                            avatar_object_key = :avatarObjectKey,
                             model_config_id = :modelConfigId,
                             system_prompt = :systemPrompt,
                             updated_at = CURRENT_TIMESTAMP
@@ -143,9 +220,23 @@ public class AgentRepository {
                 .param("id", agent.id())
                 .param("name", agent.name())
                 .param("description", agent.description())
+                .param("avatarStorageType", agent.avatarStorageType())
+                .param("avatarBucket", agent.avatarBucket())
+                .param("avatarObjectKey", agent.avatarObjectKey())
                 .param("modelConfigId", agent.modelConfigId())
                 .param("systemPrompt", agent.systemPrompt())
                 .update();
+    }
+
+    /**
+     * 更新 Agent 是否允许创建新运行。
+     *
+     * @param agentId Agent 主键
+     * @param enabled 是否启用
+     * @return 是否更新成功
+     */
+    public boolean updateEnabled(long agentId, boolean enabled) {
+        return agentDefinitionMapper.updateEnabled(agentId, enabled) == 1;
     }
 
     /**
@@ -195,6 +286,27 @@ public class AgentRepository {
      * @param knowledgeBaseIds 知识库主键
      */
     public void replaceKnowledgeBaseIds(long agentId, Set<Long> knowledgeBaseIds) {
+        replaceKnowledgeBindings(
+                agentId,
+                knowledgeBaseIds.stream()
+                        .map(knowledgeBaseId -> new KnowledgeBindingRecord(
+                                knowledgeBaseId,
+                                true,
+                                BigDecimal.ONE,
+                                0,
+                                "{}"))
+                        .toList());
+    }
+
+    /**
+     * 替换 Agent 草稿的知识库绑定和检索策略。
+     *
+     * @param agentId Agent 主键
+     * @param bindings 知识库绑定
+     */
+    public void replaceKnowledgeBindings(
+            long agentId,
+            List<KnowledgeBindingRecord> bindings) {
         jdbcClient.sql(
                         """
                         DELETE FROM agent_draft_knowledge_base
@@ -202,14 +314,24 @@ public class AgentRepository {
                         """)
                 .param("agentId", agentId)
                 .update();
-        for (Long knowledgeBaseId : knowledgeBaseIds) {
+        for (KnowledgeBindingRecord binding : bindings) {
             jdbcClient.sql(
                             """
-                            INSERT INTO agent_draft_knowledge_base (agent_id, knowledge_base_id)
-                            VALUES (:agentId, :knowledgeBaseId)
+                            INSERT INTO agent_draft_knowledge_base (
+                                agent_id, knowledge_base_id, enabled,
+                                weight, priority, filter_expression
+                            )
+                            VALUES (
+                                :agentId, :knowledgeBaseId, :enabled,
+                                :weight, :priority, CAST(:filterExpression AS JSONB)
+                            )
                             """)
                     .param("agentId", agentId)
-                    .param("knowledgeBaseId", knowledgeBaseId)
+                    .param("knowledgeBaseId", binding.knowledgeBaseId())
+                    .param("enabled", binding.enabled())
+                    .param("weight", binding.weight())
+                    .param("priority", binding.priority())
+                    .param("filterExpression", binding.filterExpressionJson())
                     .update();
         }
     }
@@ -231,6 +353,31 @@ public class AgentRepository {
                 .param("agentId", agentId)
                 .query(Long.class)
                 .set();
+    }
+
+    /**
+     * 查询 Agent 草稿的完整知识库绑定。
+     *
+     * @param agentId Agent 主键
+     * @return 知识库绑定
+     */
+    public List<KnowledgeBindingRecord> findKnowledgeBindings(long agentId) {
+        return jdbcClient.sql(
+                        """
+                        SELECT knowledge_base_id, enabled, weight, priority,
+                               filter_expression::text
+                        FROM agent_draft_knowledge_base
+                        WHERE agent_id = :agentId
+                        ORDER BY priority DESC, knowledge_base_id
+                        """)
+                .param("agentId", agentId)
+                .query((resultSet, rowNumber) -> new KnowledgeBindingRecord(
+                        resultSet.getLong("knowledge_base_id"),
+                        resultSet.getBoolean("enabled"),
+                        resultSet.getObject("weight", BigDecimal.class),
+                        resultSet.getInt("priority"),
+                        resultSet.getString("filter_expression")))
+                .list();
     }
 
     /**
@@ -317,6 +464,10 @@ public class AgentRepository {
                 resultSet.getString("description"),
                 resultSet.getString("status"),
                 resultSet.getString("agent_type"),
+                resultSet.getBoolean("enabled"),
+                resultSet.getString("avatar_storage_type"),
+                resultSet.getString("avatar_bucket"),
+                resultSet.getString("avatar_object_key"),
                 resultSet.getLong("model_config_id"),
                 resultSet.getString("system_prompt"),
                 resultSet.getLong("draft_version"),
@@ -344,6 +495,10 @@ public class AgentRepository {
             String description,
             String status,
             String agentType,
+            boolean enabled,
+            String avatarStorageType,
+            String avatarBucket,
+            String avatarObjectKey,
             long modelConfigId,
             String systemPrompt,
             long draftVersion,
@@ -376,11 +531,94 @@ public class AgentRepository {
                     description,
                     status,
                     "WORKFLOW",
+                    true,
+                    null,
+                    null,
+                    null,
                     modelConfigId,
                     systemPrompt,
                     draftVersion,
                     updatedAt);
         }
+
+        /**
+         * 兼容已有带 Agent 类型的调用，默认启用且没有头像。
+         *
+         * @param id Agent 主键
+         * @param name Agent 名称
+         * @param description Agent 说明
+         * @param status Agent 状态
+         * @param agentType Agent 类型
+         * @param modelConfigId 模型主键
+         * @param systemPrompt 系统提示词
+         * @param draftVersion 草稿版本
+         * @param updatedAt 更新时间
+         */
+        public AgentRecord(
+                Long id,
+                String name,
+                String description,
+                String status,
+                String agentType,
+                long modelConfigId,
+                String systemPrompt,
+                long draftVersion,
+                OffsetDateTime updatedAt) {
+            this(
+                    id,
+                    name,
+                    description,
+                    status,
+                    agentType,
+                    true,
+                    null,
+                    null,
+                    null,
+                    modelConfigId,
+                    systemPrompt,
+                    draftVersion,
+                    updatedAt);
+        }
+    }
+
+    public record AgentPageQuery(
+            String keyword,
+            String agentType,
+            Boolean enabled,
+            String status,
+            OffsetDateTime updatedFrom,
+            OffsetDateTime updatedTo,
+            int offset,
+            int limit) {
+    }
+
+    public record AgentPageRecord(
+            List<AgentRecord> items,
+            long total) {
+    }
+
+    public record AgentAvatarStorageReference(
+            long agentId,
+            String storageType,
+            String bucket,
+            String objectKey) {
+    }
+
+    /**
+     * Agent 草稿知识库绑定记录。
+     *
+     * @param knowledgeBaseId 知识库主键
+     * @param enabled 是否参与检索
+     * @param weight 融合权重
+     * @param priority 优先级
+     * @param filterExpressionJson 过滤条件 JSON
+     */
+    public record KnowledgeBindingRecord(
+            long knowledgeBaseId,
+            boolean enabled,
+            BigDecimal weight,
+            int priority,
+            String filterExpressionJson) {
     }
 
     public record WorkflowRecord(

@@ -27,6 +27,10 @@ public class AgentConversationEntity {
 
     private String title;
 
+    private Long channelId;
+
+    private String subjectType;
+
     @TableField(fill = FieldFill.INSERT)
     private OffsetDateTime createdAt;
 
@@ -175,6 +179,42 @@ public class AgentConversationEntity {
      */
     public void setTitle(String title) {
         this.title = title;
+    }
+
+    /**
+     * 返回会话来源渠道主键。
+     *
+     * @return 渠道主键
+     */
+    public Long getChannelId() {
+        return channelId;
+    }
+
+    /**
+     * 设置会话来源渠道主键。
+     *
+     * @param channelId 渠道主键
+     */
+    public void setChannelId(Long channelId) {
+        this.channelId = channelId;
+    }
+
+    /**
+     * 返回会话访问主体类型。
+     *
+     * @return 访问主体类型
+     */
+    public String getSubjectType() {
+        return subjectType;
+    }
+
+    /**
+     * 设置会话访问主体类型。
+     *
+     * @param subjectType 访问主体类型
+     */
+    public void setSubjectType(String subjectType) {
+        this.subjectType = subjectType;
     }
 
     /**

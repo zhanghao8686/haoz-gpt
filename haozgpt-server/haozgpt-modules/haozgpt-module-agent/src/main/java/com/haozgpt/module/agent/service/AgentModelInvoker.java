@@ -9,6 +9,8 @@ import com.haozgpt.ai.core.model.ModelClientConfig;
 import com.haozgpt.ai.core.model.ProviderType;
 import com.haozgpt.module.system.api.ModelRuntimeConfiguration;
 import com.haozgpt.module.system.api.ModelRuntimeConfigurationService;
+import com.haozgpt.module.agent.service.AgentExecutionSnapshot.IntentRouteDefinition;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
 import org.springframework.stereotype.Service;
@@ -97,6 +99,44 @@ public class AgentModelInvoker {
             throw new IllegalStateException("问题优化模型返回无效结果");
         }
         return optimized;
+    }
+
+    /**
+     * 使用对话模型从固定候选中识别一个意图编码。
+     *
+     * @param modelConfigId 意图识别模型主键
+     * @param message 用户消息
+     * @param routes 可选意图路由
+     * @return 模型返回的意图编码
+     */
+    public String detectIntent(
+            long modelConfigId,
+            String message,
+            List<IntentRouteDefinition> routes) {
+        ModelRuntimeConfiguration runtime = requireChatModel(modelConfigId);
+        StringBuilder candidates = new StringBuilder();
+        for (IntentRouteDefinition route : routes) {
+            candidates.append(route.intentCode())
+                    .append("：")
+                    .append(route.name());
+            if (route.description() != null && !route.description().isBlank()) {
+                candidates.append("，").append(route.description());
+            }
+            candidates.append('\n');
+        }
+        ArrayList<ChatMessage> messages = new ArrayList<>();
+        messages.add(new ChatMessage(
+                "system",
+                "从候选意图中选择最符合用户消息的一项。"
+                        + "只输出意图编码；无法判断时输出 NONE，不添加解释。\n候选意图：\n"
+                        + candidates));
+        messages.add(new ChatMessage("user", message));
+        String result = modelClientRegistry
+                .chat(ProviderType.valueOf(runtime.providerType()))
+                .chat(toClientConfig(runtime), new ChatRequest(messages))
+                .content()
+                .trim();
+        return result.length() > 64 ? "NONE" : result;
     }
 
     /**

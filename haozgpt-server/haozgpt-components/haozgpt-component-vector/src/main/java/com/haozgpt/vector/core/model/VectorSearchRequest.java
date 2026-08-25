@@ -9,7 +9,8 @@ public record VectorSearchRequest(
         long scopeId,
         long indexVersion,
         List<Double> queryVector,
-        int limit) {
+        int limit,
+        List<Long> allowedRecordIds) {
 
     /**
      * 复制查询向量并校验检索范围。
@@ -20,6 +21,31 @@ public record VectorSearchRequest(
             throw invalidRequest();
         }
         queryVector = requiredVector(queryVector);
+        if (allowedRecordIds != null) {
+            if (allowedRecordIds.stream()
+                    .anyMatch(recordId -> recordId == null || recordId <= 0)) {
+                throw invalidRequest();
+            }
+            allowedRecordIds = allowedRecordIds.stream().distinct().toList();
+        }
+    }
+
+    /**
+     * 创建不限制业务记录主键的向量检索请求。
+     *
+     * @param namespace 命名空间
+     * @param scopeId 范围主键
+     * @param indexVersion 索引版本
+     * @param queryVector 查询向量
+     * @param limit 候选数量
+     */
+    public VectorSearchRequest(
+            String namespace,
+            long scopeId,
+            long indexVersion,
+            List<Double> queryVector,
+            int limit) {
+        this(namespace, scopeId, indexVersion, queryVector, limit, null);
     }
 
     /**

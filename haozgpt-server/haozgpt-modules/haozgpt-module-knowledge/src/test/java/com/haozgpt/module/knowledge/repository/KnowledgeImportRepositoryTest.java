@@ -2,6 +2,7 @@ package com.haozgpt.module.knowledge.repository;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.tuple;
 
 import com.haozgpt.module.knowledge.repository.KnowledgeImportJobRepository.ImportJob;
 import com.haozgpt.module.knowledge.service.KnowledgeDocumentService;
@@ -61,7 +62,11 @@ class KnowledgeImportRepositoryTest {
                     "V8__create_agent_conversation.sql",
                     "V9__support_embedding_model_rebuild.sql",
                     "V10__create_platform_experience_support.sql",
-                    "V11__add_conversation_agent_and_knowledge_import.sql")) {
+                    "V11__add_conversation_agent_and_knowledge_import.sql",
+                    "V12__add_agent_orchestration_and_tool_audit.sql",
+                    "V13__add_channels_and_open_platform.sql",
+                    "V14__add_quality_evaluation_and_customer_service.sql",
+                    "V15__add_operations_storage_and_archive.sql")) {
                 String sql = Files.readString(
                                 MIGRATION_DIRECTORY.resolve(migration),
                                 StandardCharsets.UTF_8)
@@ -230,6 +235,42 @@ class KnowledgeImportRepositoryTest {
                         .query(String.class)
                         .list())
                 .containsExactly("当前代次正文");
+    }
+
+    /**
+     * 验证治理查询返回当前仍存在的暂存文件和正式文档对象引用。
+     */
+    @Test
+    void listsCurrentImportFileAndDocumentStorageReferences() {
+        long batchId = createReadyChunkBatch("治理引用正文");
+        var confirmation = repository.confirmBatch(
+                batchId,
+                ownerId,
+                UUID.randomUUID().toString(),
+                Instant.now());
+
+        assertThat(repository.findStorageReferences())
+                .extracting(
+                        KnowledgeImportRepository.ImportFileStorageReference::batchId,
+                        KnowledgeImportRepository.ImportFileStorageReference::storageType,
+                        KnowledgeImportRepository.ImportFileStorageReference::bucket,
+                        KnowledgeImportRepository.ImportFileStorageReference::objectKey)
+                .contains(tuple(
+                        batchId,
+                        "MINIO",
+                        "knowledge",
+                        "knowledge-import/%d/guide.md".formatted(batchId)));
+        assertThat(new KnowledgeRepository(jdbcClient).findStorageReferences())
+                .extracting(
+                        KnowledgeRepository.DocumentStorageReference::documentId,
+                        KnowledgeRepository.DocumentStorageReference::storageType,
+                        KnowledgeRepository.DocumentStorageReference::bucket,
+                        KnowledgeRepository.DocumentStorageReference::objectKey)
+                .contains(tuple(
+                        confirmation.documentIds().getFirst(),
+                        "MINIO",
+                        "knowledge",
+                        "knowledge-import/%d/guide.md".formatted(batchId)));
     }
 
     /**

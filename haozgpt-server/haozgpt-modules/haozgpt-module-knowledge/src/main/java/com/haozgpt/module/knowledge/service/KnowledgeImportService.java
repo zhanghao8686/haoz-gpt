@@ -8,6 +8,8 @@ import com.haozgpt.module.knowledge.repository.KnowledgeImportRepository.ImportF
 import com.haozgpt.module.knowledge.repository.KnowledgeImportRepository.PreviewItemRecord;
 import com.haozgpt.module.knowledge.repository.KnowledgeRepository;
 import com.haozgpt.module.system.api.CurrentAdministratorApi;
+import com.haozgpt.module.system.api.ExternalServiceConfigurationApi;
+import com.haozgpt.module.system.api.ExternalServiceConfigurationSnapshot;
 import com.haozgpt.module.system.api.ModelRuntimeConfiguration;
 import com.haozgpt.module.system.api.ModelRuntimeConfigurationService;
 import com.haozgpt.storage.core.exception.ObjectStorageException;
@@ -47,6 +49,7 @@ public class KnowledgeImportService {
     private final DocumentUploadValidator uploadValidator;
     private final CurrentAdministratorApi currentAdministratorApi;
     private final ModelRuntimeConfigurationService modelConfigurationService;
+    private final ExternalServiceConfigurationApi externalServiceConfigurationApi;
     private final ObjectMapper objectMapper;
     private final Duration batchExpiry;
 
@@ -59,6 +62,7 @@ public class KnowledgeImportService {
      * @param uploadValidator 上传校验器
      * @param currentAdministratorApi 当前管理员接口
      * @param modelConfigurationService 模型配置服务
+     * @param externalServiceConfigurationApi 外部服务配置接口
      * @param objectMapper JSON 编解码器
      * @param expiryHours 暂存批次过期小时数
      */
@@ -69,6 +73,7 @@ public class KnowledgeImportService {
             DocumentUploadValidator uploadValidator,
             CurrentAdministratorApi currentAdministratorApi,
             ModelRuntimeConfigurationService modelConfigurationService,
+            ExternalServiceConfigurationApi externalServiceConfigurationApi,
             ObjectMapper objectMapper,
             @Value("${haozgpt.knowledge.import.batch-expiry-hours:24}")
             long expiryHours) {
@@ -78,6 +83,7 @@ public class KnowledgeImportService {
         this.uploadValidator = uploadValidator;
         this.currentAdministratorApi = currentAdministratorApi;
         this.modelConfigurationService = modelConfigurationService;
+        this.externalServiceConfigurationApi = externalServiceConfigurationApi;
         this.objectMapper = objectMapper;
         this.batchExpiry = Duration.ofHours(Math.max(1, expiryHours));
     }
@@ -187,13 +193,27 @@ public class KnowledgeImportService {
         requireMutableBatch(batchId);
         KnowledgeImportParameters parameters = toParameters(command);
         validateQaModel(parameters);
+        ParserConfiguration parser = validateParser(command);
         try {
-            importRepository.updateParameters(
-                    batchId,
-                    parameters.processingMode(),
-                    parameters.chunkStrategy().name(),
-                    parameters.toJson(objectMapper),
-                    parameters.qaModelConfigId());
+            if (parser.isDefaultLocal()) {
+                importRepository.updateParameters(
+                        batchId,
+                        parameters.processingMode(),
+                        parameters.chunkStrategy().name(),
+                        parameters.toJson(objectMapper),
+                        parameters.qaModelConfigId());
+            } else {
+                importRepository.updateParameters(
+                        batchId,
+                        parameters.processingMode(),
+                        parameters.chunkStrategy().name(),
+                        parameters.toJson(objectMapper),
+                        parameters.qaModelConfigId(),
+                        parser.parserType(),
+                        parser.serviceConfigurationId(),
+                        parser.fallbackPolicy(),
+                        parser.snapshotJson());
+            }
             return getBatch(batchId);
         } catch (IllegalStateException exception) {
             throw conflict(exception.getMessage());
@@ -447,6 +467,61 @@ public class KnowledgeImportService {
     }
 
     /**
+     * 校验并固定文档解析器选择。
+     *
+     * @param command 导入参数命令
+     * @return 规范化解析器配置
+     */
+    private ParserConfiguration validateParser(ImportParametersCommand command) {
+        String parserType = normalizeChoice(command.parserType(), "LOCAL");
+        String fallbackPolicy = normalizeChoice(
+                command.parserFallbackPolicy(),
+                "FAIL");
+        if (!List.of("LOCAL", "MINERU").contains(parserType)) {
+            throw invalid("文档解析器只支持 LOCAL 或 MINERU");
+        }
+        if (!List.of("FAIL", "LOCAL").contains(fallbackPolicy)) {
+            throw invalid("解析失败策略只支持 FAIL 或 LOCAL");
+        }
+        if ("LOCAL".equals(parserType)) {
+            if (command.parserServiceConfigId() != null) {
+                throw invalid("本地解析器不能绑定外部服务配置");
+            }
+            return new ParserConfiguration(
+                    "LOCAL",
+                    null,
+                    fallbackPolicy,
+                    "{}");
+        }
+        Long configurationId = command.parserServiceConfigId();
+        if (configurationId == null || configurationId <= 0) {
+            throw invalid("MinerU 解析器必须选择已启用的服务配置");
+        }
+        ExternalServiceConfigurationSnapshot snapshot =
+                externalServiceConfigurationApi.snapshot(
+                        configurationId,
+                        "MINERU");
+        return new ParserConfiguration(
+                "MINERU",
+                configurationId,
+                fallbackPolicy,
+                objectMapper.writeValueAsString(snapshot));
+    }
+
+    /**
+     * 规范化可选枚举文本。
+     *
+     * @param value 原始值
+     * @param fallback 默认值
+     * @return 大写枚举值
+     */
+    private String normalizeChoice(String value, String fallback) {
+        return value == null || value.isBlank()
+                ? fallback
+                : value.strip().toUpperCase();
+    }
+
+    /**
      * 查询当前管理员拥有的批次。
      *
      * @param batchId 批次主键
@@ -510,6 +585,9 @@ public class KnowledgeImportService {
                 parameters.overlapTokens(),
                 parameters.delimiters(),
                 parameters.qaModelConfigId(),
+                batch.parserType(),
+                batch.parserServiceConfigId(),
+                batch.parserFallbackPolicy(),
                 batch.previewGeneration(),
                 batch.errorSummary(),
                 batch.expiresAt(),
@@ -685,7 +763,39 @@ public class KnowledgeImportService {
             int maxTokens,
             int overlapTokens,
             String delimiterText,
-            Long qaModelConfigId) {
+            Long qaModelConfigId,
+            String parserType,
+            Long parserServiceConfigId,
+            String parserFallbackPolicy) {
+
+        /**
+         * 为旧调用方保留本地解析器默认命令。
+         *
+         * @param processingMode 处理方式
+         * @param chunkStrategy 分块策略
+         * @param maxTokens 最大分片 Token 数
+         * @param overlapTokens 重叠 Token 数
+         * @param delimiterText 分隔符文本
+         * @param qaModelConfigId QA 模型主键
+         */
+        public ImportParametersCommand(
+                String processingMode,
+                String chunkStrategy,
+                int maxTokens,
+                int overlapTokens,
+                String delimiterText,
+                Long qaModelConfigId) {
+            this(
+                    processingMode,
+                    chunkStrategy,
+                    maxTokens,
+                    overlapTokens,
+                    delimiterText,
+                    qaModelConfigId,
+                    "LOCAL",
+                    null,
+                    "FAIL");
+        }
     }
 
     public record ImportBatchView(
@@ -698,12 +808,89 @@ public class KnowledgeImportService {
             int overlapTokens,
             List<String> delimiters,
             Long qaModelConfigId,
+            String parserType,
+            Long parserServiceConfigId,
+            String parserFallbackPolicy,
             long previewGeneration,
             String errorSummary,
             Instant expiresAt,
             Instant createdAt,
             Instant updatedAt,
             List<ImportFileView> files) {
+
+        /**
+         * 为旧调用方保留本地解析器默认批次视图。
+         *
+         * @param id 批次主键
+         * @param knowledgeBaseId 知识库主键
+         * @param status 批次状态
+         * @param processingMode 处理方式
+         * @param chunkStrategy 分块策略
+         * @param maxTokens 最大分片 Token 数
+         * @param overlapTokens 重叠 Token 数
+         * @param delimiters 分隔符
+         * @param qaModelConfigId QA 模型主键
+         * @param previewGeneration 预览代次
+         * @param errorSummary 错误摘要
+         * @param expiresAt 过期时间
+         * @param createdAt 创建时间
+         * @param updatedAt 更新时间
+         * @param files 暂存文件
+         */
+        public ImportBatchView(
+                long id,
+                long knowledgeBaseId,
+                String status,
+                String processingMode,
+                String chunkStrategy,
+                int maxTokens,
+                int overlapTokens,
+                List<String> delimiters,
+                Long qaModelConfigId,
+                long previewGeneration,
+                String errorSummary,
+                Instant expiresAt,
+                Instant createdAt,
+                Instant updatedAt,
+                List<ImportFileView> files) {
+            this(
+                    id,
+                    knowledgeBaseId,
+                    status,
+                    processingMode,
+                    chunkStrategy,
+                    maxTokens,
+                    overlapTokens,
+                    delimiters,
+                    qaModelConfigId,
+                    "LOCAL",
+                    null,
+                    "FAIL",
+                    previewGeneration,
+                    errorSummary,
+                    expiresAt,
+                    createdAt,
+                    updatedAt,
+                    files);
+        }
+    }
+
+    private record ParserConfiguration(
+            String parserType,
+            Long serviceConfigurationId,
+            String fallbackPolicy,
+            String snapshotJson) {
+
+        /**
+         * 判断是否为历史调用方使用的默认本地解析配置。
+         *
+         * @return 默认本地配置时返回 true
+         */
+        private boolean isDefaultLocal() {
+            return "LOCAL".equals(parserType)
+                    && serviceConfigurationId == null
+                    && "FAIL".equals(fallbackPolicy);
+        }
     }
 
     public record ImportFileView(

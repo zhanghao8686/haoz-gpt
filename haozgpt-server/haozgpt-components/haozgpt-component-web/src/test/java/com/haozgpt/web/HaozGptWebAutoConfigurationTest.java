@@ -2,6 +2,9 @@ package com.haozgpt.web;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.haozgpt.web.config.HaozGptWebAutoConfiguration;
 import com.haozgpt.web.error.HaozGptProblemException;
 import io.swagger.v3.oas.models.OpenAPI;
@@ -18,8 +21,10 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
 import org.springdoc.core.models.GroupedOpenApi;
+import org.springdoc.core.utils.SpringDocUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.SpringBootConfiguration;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
@@ -294,7 +299,7 @@ class HaozGptWebAutoConfigurationTest {
         assertThat(pathsByGroup)
                 .containsEntry("admin", java.util.List.of("/api/admin/v1/**"))
                 .containsEntry("public", java.util.List.of("/api/public/v1/**"))
-                .containsEntry("open-agent", java.util.List.of("/api/open/v1/**"));
+                .containsEntry("open-api", java.util.List.of("/api/open/v1/**"));
 
         OpenAPI openApi = applicationContext.getBean(OpenAPI.class);
         Map<String, SecurityScheme> securitySchemes = openApi.getComponents().getSecuritySchemes();
@@ -322,7 +327,7 @@ class HaozGptWebAutoConfigurationTest {
         HttpResponse<String> publicResponse =
                 send("GET", "/v3/api-docs/public", Map.of(), null);
         HttpResponse<String> openAgentResponse =
-                send("GET", "/v3/api-docs/open-agent", Map.of(), null);
+                send("GET", "/v3/api-docs/open-api", Map.of(), null);
 
         assertThat(adminResponse.statusCode()).isEqualTo(200);
         assertThat(adminResponse.body())
@@ -334,6 +339,31 @@ class HaozGptWebAutoConfigurationTest {
         assertThat(openAgentResponse.statusCode()).isEqualTo(200);
         assertThat(openAgentResponse.body())
                 .contains("/api/open/v1/ping", "\"security\":[{\"bearerToken\":[]}]");
+    }
+
+    /**
+     * 验证生成 OpenAPI 文档不会出现 JSON Schema 克隆警告。
+     */
+    @Test
+    void generatesOpenApiWithoutJsonSchemaWarnings() throws Exception {
+        Logger logger = (Logger) LoggerFactory.getLogger(
+                SpringDocUtils.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            HttpResponse<String> response =
+                    send("GET", "/v3/api-docs/public", Map.of(), null);
+
+            assertThat(response.statusCode()).isEqualTo(200);
+            assertThat(appender.list)
+                    .extracting(ILoggingEvent::getFormattedMessage)
+                    .noneMatch(message -> message.contains(
+                            "Json Processing Exception occurred"));
+        } finally {
+            logger.detachAppender(appender);
+            appender.stop();
+        }
     }
 
     /**

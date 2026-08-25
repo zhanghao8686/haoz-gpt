@@ -178,6 +178,29 @@ class PgVectorStoreIntegrationTest {
     }
 
     /**
+     * 验证语义检索会在向量查询阶段限制允许的业务记录。
+     */
+    @Test
+    void searchesOnlyAllowedRecordIds() {
+        vectorStore.upsert(List.of(
+                record(10L, 1L, unitVector(0)),
+                record(11L, 1L, unitVector(1)),
+                record(12L, 1L, unitVector(2))));
+
+        var hits = vectorStore.search(new VectorSearchRequest(
+                "KNOWLEDGE",
+                7L,
+                1L,
+                unitVector(0),
+                10,
+                List.of(11L, 12L)));
+
+        assertThat(hits)
+                .extracting(hit -> hit.recordId())
+                .containsExactly(11L, 12L);
+    }
+
+    /**
      * 创建固定知识库范围内的测试向量记录。
      *
      * @param recordId 记录主键

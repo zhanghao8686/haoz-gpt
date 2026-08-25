@@ -5,32 +5,41 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.haozgpt.storage.adapter.minio.MinioObjectStorage;
 import com.haozgpt.storage.core.exception.ObjectStorageErrorCode;
 import com.haozgpt.storage.core.exception.ObjectStorageException;
+import com.haozgpt.storage.core.model.StorageCapacity;
 import com.haozgpt.storage.core.model.StorageType;
 import com.haozgpt.storage.core.model.StoredObject;
 import com.haozgpt.storage.core.port.ObjectStorage;
+import io.minio.CopyObjectArgs;
 import io.minio.GetObjectArgs;
 import io.minio.GetObjectResponse;
+import io.minio.ListObjectsArgs;
 import io.minio.MinioClient;
 import io.minio.ObjectWriteResponse;
 import io.minio.PutObjectArgs;
 import io.minio.RemoveObjectArgs;
+import io.minio.Result;
 import io.minio.StatObjectArgs;
 import io.minio.StatObjectResponse;
+import io.minio.errors.ErrorResponseException;
+import io.minio.messages.ErrorResponse;
+import io.minio.messages.Item;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import okhttp3.Headers;
+import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
@@ -123,6 +132,170 @@ class MinioObjectStorageTest {
     }
 
     /**
+     * 验证调用方可将归档对象写入非默认存储桶。
+     */
+    @Test
+    void savesObjectToExplicitBucket() throws Exception {
+        MinioClient minioClient = mock(MinioClient.class);
+        when(minioClient.putObject(any(PutObjectArgs.class)))
+                .thenReturn(writeResponse("archive-etag"));
+        ObjectStorage storage = new MinioObjectStorage(minioClient, BUCKET);
+
+        StoredObject stored = storage.save(
+                "archive-bucket",
+                "archives/run-1.json",
+                new ByteArrayInputStream(CONTENT),
+                CONTENT.length,
+                "application/json");
+
+        assertThat(stored.bucket()).isEqualTo("archive-bucket");
+        ArgumentCaptor<PutObjectArgs> captor =
+                ArgumentCaptor.forClass(PutObjectArgs.class);
+        verify(minioClient).putObject(captor.capture());
+        assertThat(captor.getValue().bucket()).isEqualTo("archive-bucket");
+        assertThat(captor.getValue().object())
+                .isEqualTo("archives/run-1.json");
+    }
+
+    /**
+     * 验证治理能力使用递归前缀清单、服务端复制和默认桶契约。
+     */
+    @Test
+    void supportsStorageGovernanceContract() throws Exception {
+        MinioClient minioClient = mock(MinioClient.class);
+        Item item = mock(Item.class);
+        when(item.objectName()).thenReturn(OBJECT_KEY);
+        when(item.size()).thenReturn((long) CONTENT.length);
+        when(item.etag()).thenReturn("listed-etag");
+        when(minioClient.listObjects(any(ListObjectsArgs.class)))
+                .thenReturn(List.of(new Result<>(item)));
+        StatObjectResponse statObjectResponse = statResponse("saved-etag");
+        when(minioClient.statObject(any(StatObjectArgs.class)))
+                .thenReturn(statObjectResponse);
+        when(minioClient.copyObject(any(CopyObjectArgs.class)))
+                .thenReturn(writeResponse("copied-etag"));
+        ObjectStorage storage = new MinioObjectStorage(minioClient, BUCKET);
+
+        assertThat(storage.defaultBucket()).isEqualTo(BUCKET);
+        assertThat(storage.list(BUCKET, "documents/"))
+                .containsExactly(new StoredObject(
+                        StorageType.MINIO,
+                        BUCKET,
+                        OBJECT_KEY,
+                        null,
+                        CONTENT.length,
+                        "listed-etag"));
+        assertThat(storage.exists(BUCKET, OBJECT_KEY)).isTrue();
+        var capacity = storage.capacity(BUCKET, "documents/");
+        assertThat(capacity.usedBytes()).isEqualTo(CONTENT.length);
+        assertThat(capacity.totalBytes()).isNull();
+
+        storage.copy(BUCKET, OBJECT_KEY, BUCKET, "archive/demo.txt");
+
+        ArgumentCaptor<ListObjectsArgs> listCaptor =
+                ArgumentCaptor.forClass(ListObjectsArgs.class);
+        verify(minioClient, org.mockito.Mockito.times(2)).listObjects(listCaptor.capture());
+        assertThat(listCaptor.getAllValues()).allSatisfy(arguments -> {
+            assertThat(arguments.bucket()).isEqualTo(BUCKET);
+            assertThat(arguments.prefix()).isEqualTo("documents/");
+            assertThat(arguments.recursive()).isTrue();
+        });
+
+        ArgumentCaptor<CopyObjectArgs> copyCaptor =
+                ArgumentCaptor.forClass(CopyObjectArgs.class);
+        verify(minioClient).copyObject(copyCaptor.capture());
+        assertThat(copyCaptor.getValue().bucket()).isEqualTo(BUCKET);
+        assertThat(copyCaptor.getValue().object()).isEqualTo("archive/demo.txt");
+        assertThat(copyCaptor.getValue().source().bucket()).isEqualTo(BUCKET);
+        assertThat(copyCaptor.getValue().source().object()).isEqualTo(OBJECT_KEY);
+    }
+
+    /**
+     * 验证同一位置复制在调用 MinIO 前返回非法请求错误。
+     */
+    @Test
+    void rejectsCopyToSameLocationBeforeCallingMinio() {
+        MinioClient minioClient = mock(MinioClient.class);
+        ObjectStorage storage = new MinioObjectStorage(minioClient, BUCKET);
+
+        assertInvalidRequest(() -> storage.copy(BUCKET, OBJECT_KEY, BUCKET, OBJECT_KEY));
+
+        verifyNoInteractions(minioClient);
+    }
+
+    /**
+     * 验证 MinIO InvalidRequest 错误码映射为稳定非法请求错误。
+     */
+    @Test
+    void mapsMinioInvalidRequestToInvalidRequest() throws Exception {
+        MinioClient minioClient = mock(MinioClient.class);
+        ErrorResponse errorResponse = new ErrorResponse(
+                "InvalidRequest",
+                "sensitive server message",
+                BUCKET,
+                OBJECT_KEY,
+                null,
+                null,
+                null);
+        ErrorResponseException errorResponseException =
+                new ErrorResponseException(errorResponse, null, "request-id");
+        when(minioClient.copyObject(any(CopyObjectArgs.class)))
+                .thenThrow(errorResponseException);
+        ObjectStorage storage = new MinioObjectStorage(minioClient, BUCKET);
+
+        assertThatThrownBy(() ->
+                        storage.copy(BUCKET, OBJECT_KEY, BUCKET, "archive/demo.txt"))
+                .isInstanceOfSatisfying(ObjectStorageException.class, exception -> {
+                    assertThat(exception.code()).isEqualTo(ObjectStorageErrorCode.INVALID_REQUEST);
+                    assertThat(exception)
+                            .hasMessage("对象存储请求无效")
+                            .hasNoCause();
+                    assertThat(exception.toString()).doesNotContain("sensitive server message");
+                });
+    }
+
+    /**
+     * 验证容量累加溢出时返回稳定且脱敏的输入输出错误。
+     */
+    @Test
+    void mapsCapacityOverflowToRedactedIoError() {
+        MinioClient minioClient = mock(MinioClient.class);
+        Item maximumItem = mock(Item.class);
+        when(maximumItem.objectName()).thenReturn("maximum.bin");
+        when(maximumItem.size()).thenReturn(Long.MAX_VALUE);
+        Item extraItem = mock(Item.class);
+        when(extraItem.objectName()).thenReturn("extra.bin");
+        when(extraItem.size()).thenReturn(1L);
+        when(minioClient.listObjects(any(ListObjectsArgs.class)))
+                .thenReturn(List.of(new Result<>(maximumItem), new Result<>(extraItem)));
+        ObjectStorage storage = new MinioObjectStorage(minioClient, BUCKET);
+
+        assertThatThrownBy(() -> storage.capacity(BUCKET, null))
+                .isInstanceOfSatisfying(ObjectStorageException.class, exception -> {
+                    assertThat(exception.code()).isEqualTo(ObjectStorageErrorCode.IO_ERROR);
+                    assertThat(exception)
+                            .hasMessage("对象存储输入输出失败")
+                            .hasNoCause();
+                });
+    }
+
+    /**
+     * 验证容量模型拒绝负数和总容量小于已用容量。
+     */
+    @Test
+    void rejectsInvalidStorageCapacityValues() {
+        assertThatThrownBy(() -> new StorageCapacity(-1, null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("对象存储容量无效");
+        assertThatThrownBy(() -> new StorageCapacity(0, -1L))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("对象存储容量无效");
+        assertThatThrownBy(() -> new StorageCapacity(2, 1L))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("对象存储容量无效");
+    }
+
+    /**
      * 验证 MinIO 不可连接时返回稳定且不泄露凭证的不可用错误。
      */
     @Test
@@ -170,6 +343,42 @@ class MinioObjectStorageTest {
                     assertThat(exception).hasMessage("对象存储请求无效");
                 });
         verifyNoInteractions(minioClient);
+    }
+
+    /**
+     * 验证治理方法的非法参数在调用 MinIO 前返回稳定请求错误。
+     */
+    @Test
+    void rejectsInvalidGovernanceRequestsBeforeCallingMinio() {
+        MinioClient minioClient = mock(MinioClient.class);
+        ObjectStorage storage = new MinioObjectStorage(minioClient, BUCKET);
+
+        assertInvalidRequest(() -> storage.list(" ", null));
+        assertInvalidRequest(() -> storage.exists(BUCKET, " "));
+        assertInvalidRequest(() -> storage.capacity(null, null));
+        assertInvalidRequest(() -> storage.copy(BUCKET, OBJECT_KEY, BUCKET, ""));
+
+        verifyNoInteractions(minioClient);
+    }
+
+    /**
+     * 验证 MinIO 清单迭代失败时返回稳定且脱敏的输入输出错误。
+     */
+    @Test
+    void mapsListIterationFailureToRedactedIoError() {
+        MinioClient minioClient = mock(MinioClient.class);
+        when(minioClient.listObjects(any(ListObjectsArgs.class)))
+                .thenReturn(List.of(new Result<>(new IOException("remote path must not leak"))));
+        ObjectStorage storage = new MinioObjectStorage(minioClient, BUCKET);
+
+        assertThatThrownBy(() -> storage.list(BUCKET, null))
+                .isInstanceOfSatisfying(ObjectStorageException.class, exception -> {
+                    assertThat(exception.code()).isEqualTo(ObjectStorageErrorCode.IO_ERROR);
+                    assertThat(exception)
+                            .hasMessage("对象存储输入输出失败")
+                            .hasNoCause();
+                    assertThat(exception.toString()).doesNotContain("remote path");
+                });
     }
 
     /**
@@ -243,6 +452,19 @@ class MinioObjectStorageTest {
                             .hasMessage("对象存储输入输出失败")
                             .hasNoCause();
                     assertThat(exception.toString()).doesNotContain("remote response");
+                });
+    }
+
+    /**
+     * 断言治理操作返回统一非法请求错误。
+     *
+     * @param operation 待执行治理操作
+     */
+    private void assertInvalidRequest(ThrowingCallable operation) {
+        assertThatThrownBy(operation)
+                .isInstanceOfSatisfying(ObjectStorageException.class, exception -> {
+                    assertThat(exception.code()).isEqualTo(ObjectStorageErrorCode.INVALID_REQUEST);
+                    assertThat(exception).hasMessage("对象存储请求无效");
                 });
     }
 

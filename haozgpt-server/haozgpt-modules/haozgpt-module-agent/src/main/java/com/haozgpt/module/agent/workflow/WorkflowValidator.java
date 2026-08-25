@@ -19,6 +19,10 @@ public class WorkflowValidator {
             Set.of("START", "LLM", "KNOWLEDGE", "CONDITION", "HTTP_TOOL", "END");
     private static final Set<String> RETRIEVAL_MODES =
             Set.of("SEMANTIC", "KEYWORD", "HYBRID");
+    private static final Set<String> SORT_STRATEGIES =
+            Set.of("SCORE", "PRIORITY_WEIGHTED");
+    private static final Set<String> KNOWLEDGE_FILTER_FIELDS =
+            Set.of("schemaVersion", "documentIds", "fileNames");
     private static final Set<String> CONDITION_OPERATORS =
             Set.of("EQUALS", "NOT_EQUALS", "CONTAINS", "EXISTS");
 
@@ -316,6 +320,166 @@ public class WorkflowValidator {
         if (config.has("queryOptimization")
                 && !config.path("queryOptimization").isBoolean()) {
             throw invalid("KNOWLEDGE 节点问题优化设置必须是布尔值");
+        }
+        if (config.has("topK")) {
+            JsonNode topK = config.path("topK");
+            if (!topK.isIntegralNumber() || topK.asInt() < 1 || topK.asInt() > 100) {
+                throw invalid("KNOWLEDGE 节点 TopK 必须在 1 到 100 之间");
+            }
+        }
+        validateKnowledgeScore(config, "minimumRelevance");
+        validateKnowledgeScore(config, "minimumScore");
+        if (config.has("sortStrategy") && !config.path("sortStrategy").isString()) {
+            throw invalid("KNOWLEDGE 节点排序策略必须是文本");
+        }
+        String sortStrategy =
+                textOrDefault(config.path("sortStrategy"), "SCORE").toUpperCase();
+        if (!SORT_STRATEGIES.contains(sortStrategy)) {
+            throw invalid("KNOWLEDGE 节点排序策略不受支持");
+        }
+        validateKnowledgeBindings(config.path("knowledgeBindings"), uniqueIds);
+    }
+
+    /**
+     * 校验知识节点的可选最低相关度。
+     *
+     * @param config 节点配置
+     * @param fieldName 最低相关度字段名
+     */
+    private void validateKnowledgeScore(JsonNode config, String fieldName) {
+        if (!config.has(fieldName)) {
+            return;
+        }
+        JsonNode score = config.path(fieldName);
+        if (!score.isNumber() || score.asDouble() < 0 || score.asDouble() > 1) {
+            throw invalid("KNOWLEDGE 节点最低相关度必须在 0 到 1 之间");
+        }
+    }
+
+    /**
+     * 校验知识节点绑定的权重、优先级和过滤表达式。
+     *
+     * @param bindings 绑定数组
+     * @param selectedKnowledgeBaseIds 节点所选知识库
+     */
+    private void validateKnowledgeBindings(
+            JsonNode bindings,
+            Set<Long> selectedKnowledgeBaseIds) {
+        if (bindings.isMissingNode()) {
+            return;
+        }
+        if (!bindings.isArray()) {
+            throw invalid("KNOWLEDGE 节点知识库绑定必须是数组");
+        }
+        Set<Long> bindingIds = new HashSet<>();
+        for (JsonNode binding : bindings) {
+            if (!binding.isObject()) {
+                throw invalid("KNOWLEDGE 节点知识库绑定必须是对象");
+            }
+            long knowledgeBaseId = binding.path("knowledgeBaseId").asLong(0);
+            if (knowledgeBaseId <= 0 || !bindingIds.add(knowledgeBaseId)) {
+                throw invalid("KNOWLEDGE 节点绑定主键必须是不重复的正数");
+            }
+            if (!selectedKnowledgeBaseIds.contains(knowledgeBaseId)) {
+                throw invalid("KNOWLEDGE 节点绑定必须属于所选知识库");
+            }
+            if (binding.has("enabled") && !binding.path("enabled").isBoolean()) {
+                throw invalid("KNOWLEDGE 节点绑定启停值必须是布尔值");
+            }
+            if (binding.has("weight")) {
+                JsonNode weight = binding.path("weight");
+                if (!weight.isNumber()
+                        || weight.asDouble() <= 0
+                        || weight.asDouble() > 100) {
+                    throw invalid("KNOWLEDGE 节点绑定权重必须大于 0 且不超过 100");
+                }
+            }
+            if (binding.has("priority") && !binding.path("priority").isIntegralNumber()) {
+                throw invalid("KNOWLEDGE 节点绑定优先级必须是整数");
+            }
+            validateKnowledgeFilter(binding.path("filterExpression"));
+        }
+    }
+
+    /**
+     * 校验知识节点首期支持的过滤表达式。
+     *
+     * @param filterExpression 过滤表达式
+     */
+    private void validateKnowledgeFilter(JsonNode filterExpression) {
+        if (filterExpression.isMissingNode()) {
+            return;
+        }
+        if (!filterExpression.isObject()) {
+            throw invalid("KNOWLEDGE 节点过滤条件必须是对象");
+        }
+        for (String field : filterExpression.propertyNames()) {
+            if (!KNOWLEDGE_FILTER_FIELDS.contains(field)) {
+                throw invalid("KNOWLEDGE 节点过滤条件包含不支持的字段：" + field);
+            }
+        }
+        if (filterExpression.has("schemaVersion")) {
+            JsonNode schemaVersion = filterExpression.path("schemaVersion");
+            if (!schemaVersion.isIntegralNumber() || schemaVersion.asInt() != 1) {
+                throw invalid("KNOWLEDGE 节点过滤条件 schemaVersion 只支持 1");
+            }
+        }
+        validatePositiveLongArray(
+                filterExpression.path("documentIds"),
+                "documentIds");
+        validateTextArray(
+                filterExpression.path("fileNames"),
+                "fileNames");
+    }
+
+    /**
+     * 校验过滤条件中的正数主键数组。
+     *
+     * @param values JSON 数组
+     * @param fieldName 字段名
+     */
+    private void validatePositiveLongArray(JsonNode values, String fieldName) {
+        if (values.isMissingNode()) {
+            return;
+        }
+        if (!values.isArray()) {
+            throw invalid("KNOWLEDGE 节点过滤条件 " + fieldName + " 必须是数组");
+        }
+        Set<Long> ids = new HashSet<>();
+        for (JsonNode value : values) {
+            if (!value.isIntegralNumber()
+                    || value.asLong() <= 0
+                    || !ids.add(value.asLong())) {
+                throw invalid(
+                        "KNOWLEDGE 节点过滤条件 "
+                                + fieldName
+                                + " 必须是不重复的正数");
+            }
+        }
+    }
+
+    /**
+     * 校验过滤条件中的非空文本数组。
+     *
+     * @param values JSON 数组
+     * @param fieldName 字段名
+     */
+    private void validateTextArray(JsonNode values, String fieldName) {
+        if (values.isMissingNode()) {
+            return;
+        }
+        if (!values.isArray()) {
+            throw invalid("KNOWLEDGE 节点过滤条件 " + fieldName + " 必须是数组");
+        }
+        Set<String> texts = new HashSet<>();
+        for (JsonNode value : values) {
+            String text = value.isString() ? value.asString().trim() : "";
+            if (text.isEmpty() || text.length() > 255 || !texts.add(text)) {
+                throw invalid(
+                        "KNOWLEDGE 节点过滤条件 "
+                                + fieldName
+                                + " 必须是不重复的非空文本");
+            }
         }
     }
 

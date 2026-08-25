@@ -20,6 +20,11 @@ HaozGPT 使用 Vue 3、Spring Boot 4、PostgreSQL/pgvector 和 MinIO 构建，�
 - **可视化工作流 Agent**：通过工作流画布编排开始、知识检索、大模型和回复等节点，保存独立草稿并进行调试，为条件判断、工具调用和多步骤业务处理提供扩展基础。
 - **从调试到正式发布**：Agent 草稿与已发布版本严格隔离，修改配置不会直接影响线上会话。发布后可以在门户中创建多个正式对话，也可以通过公开聊天页面或开放 API 接入外部应用。
 - **运行过程透明可查**：记录运行节点、执行状态、耗时、请求标识和脱敏摘要，回答引用可以追溯到知识库文件及具体分片。系统不会向前端暴露模型密钥、完整系统提示词或隐藏思维链。
+- **智能体编排与工具调用**：支持多知识库权重与过滤、意图路由、知识未命中策略，以及内置、HTTP 和业务 API 工具。高风险工具可以要求人工确认，调用结果和脱敏审计记录可追踪。
+- **多渠道发布与嵌入**：统一管理 Web、H5、嵌入组件、开放 API 和官方消息渠道，支持匿名、轻量身份、API Key、签名回调、固定发布版本及渠道级知识库范围。
+- **开放平台接入**：提供平台级 API Key、Scope、资源范围、IP 白名单、额度、幂等、访问日志和 Webhook，支持 Agent JSON/SSE 调用与知识库开放接口。
+- **质量运营与人工客服**：提供问答统计、用户反馈、评测样本集、规则/LLM/人工评测、质量优化任务，以及机器人转人工、接管、回复、备注和服务记录。
+- **统一运维与数据治理**：集中查看并取消运行任务，配置 MinerU、ASR、TTS 等外部服务，执行 MinIO 一致性扫描、审批清理、冷存储归档和选择恢复。
 
 ## 产品演示
 
@@ -59,28 +64,41 @@ HaozGPT 使用 Vue 3、Spring Boot 4、PostgreSQL/pgvector 和 MinIO 构建，�
 
 <img src="docs/images/demo/06-conversation-agent-debug.png" alt="对话 Agent 调试预览" width="960">
 
+### 门户正式对话
+
+门户支持基于已发布 Agent 创建正式会话，并展示执行节点、知识库引用、运行耗时和完整运行详情。
+
+<img src="docs/images/demo/08-portal-conversation.png" alt="门户正式对话与运行详情" width="960">
+
 ### 知识库数据预览
 
 数据预览展示文档解析结果、标题路径、分片内容和来源信息，便于在正式入库前检查数据质量。
 
 <img src="docs/images/demo/07-knowledge-preview.png" alt="知识库数据预览" width="960">
 
+### 问答统计
+
+运营中心支持按时间、Agent、渠道和知识库筛选问答数据，并汇总运行状态、知识命中、模型调用、平均耗时和用户反馈等指标。
+
+<img src="docs/images/demo/09-operations-statistics.png" alt="运营中心问答统计" width="960">
+
 ## 产品闭环
 
 HaozGPT 将模型、知识库和业务应用组织成一条可验证的链路：
 
 ```text
-模型配置 → 知识库导入 → 分片与索引 → 检索验证 → Agent 调试 → 发布版本 → 门户/API 使用
+模型配置 → 知识库导入 → Agent 编排与调试 → 发布渠道/API → 反馈与评测 → 运维治理
 ```
 
-登录后平台提供四个一级入口：
+登录后平台提供五个一级入口：
 
 | 入口 | 用途 |
 |---|---|
 | 门户 | 选择已发布 Agent，创建多个正式会话并连续问答 |
-| 工作台 | 创建 Agent，维护基础配置、工作流、草稿调试和发布版本 |
+| 工作台 | 创建 Agent，维护配置、工具、技能、渠道、草稿调试和发布版本 |
 | 知识库 | 上传文档、观察处理状态、测试检索和维护知识库设置 |
-| 账号 | 编辑个人展示名、配置模型、查看使用记录和退出 |
+| 运营 | 查看问答统计，处理反馈、评测、质量任务和人工客服 |
+| 账号 | 配置模型、开放平台、外部服务、运行任务、存储治理和归档恢复 |
 
 ## 架构
 
@@ -91,6 +109,7 @@ flowchart LR
     Server --> PostgreSQL["PostgreSQL 17 / pgvector"]
     Server --> MinIO["MinIO"]
     Server --> Models["OpenAI-compatible / 百炼"]
+    Server --> Services["MinerU / ASR / TTS / 渠道与 Webhook"]
 ```
 
 - 前端：Vue 3、TypeScript、Vite、Pinia、Vue Flow。
@@ -106,7 +125,7 @@ flowchart LR
 haoz-gpt/
 ├── haozgpt-web/                 # Vue 3 前端和 Nginx 镜像
 │   ├── src/                     # 页面、组件、路由和接口调用
-│   ├── e2e/                     # Playwright 端到端验收
+│   ├── tests/e2e/               # Playwright 端到端验收
 │   └── Dockerfile
 ├── haozgpt-server/              # Spring Boot Maven 多模块后端
 │   ├── haozgpt-bom/             # 依赖版本管理
@@ -117,7 +136,7 @@ haoz-gpt/
 ├── docs/                        # 部署、运维和产品资料
 │   └── images/demo/             # README 产品演示截图
 ├── scripts/                     # 启动、验证、回归和安全扫描脚本
-├── compose.yaml                 # 本地和单机部署编排
+├── docker-compose.yml           # 本地和单机部署编排
 └── README.md
 ```
 
@@ -136,7 +155,7 @@ haoz-gpt/
 源码开发还需要：
 
 - Java 21。
-- Node.js 20+ 和 npm。
+- Node.js 22.12+ 或 24+，以及 npm。
 - PostgreSQL/pgvector 与 MinIO；也可以直接使用 Compose 提供的服务。
 
 ## 快速启动
@@ -169,7 +188,7 @@ docker compose ps
 - 后端健康检查：`http://localhost:8081/actuator/health/readiness`
 - MinIO 控制台：`http://localhost:9001`
 
-首次启动会创建 `haozgpt-knowledge` Bucket，并在数据库为空时使用用户名 `admin` 和 `.env` 中的管理员密码初始化账号。
+首次启动会创建 `haozgpt-knowledge` 和 `haozgpt-archive` Bucket，并在数据库为空时使用用户名 `admin` 和 `.env` 中的管理员密码初始化账号。
 
 ### 3. 完成首次闭环
 
@@ -178,6 +197,7 @@ docker compose ps
 3. 在“工作台”创建对话 Agent，绑定模型和知识库，在右侧调试预览发送问题。
 4. 检查 SSE 增量回答、引用来源、运行过程和运行详情，然后保存并发布。
 5. 回到“门户”选择已发布 Agent，新建正式会话验证发布版本。
+6. 按需在“工作台 → 渠道”和“账号 → 开放平台”创建外部接入，并在“运营”中查看统计、反馈和运行质量。
 
 ## 配置项
 
@@ -191,12 +211,16 @@ docker compose ps
 | `HAOZGPT_ADMIN_USERNAME` | 否 | `admin` | 首次初始化管理员用户名 |
 | `HAOZGPT_PUBLIC_ORIGIN` | 否 | `http://localhost:8080` | 管理前端精确 Origin |
 | `HAOZGPT_STORAGE_BUCKET` | 否 | `haozgpt-knowledge` | 原始文档 Bucket |
+| `HAOZGPT_ARCHIVE_BUCKET` | 否 | `haozgpt-archive` | 冷存储归档 Bucket |
+| `HAOZGPT_ARCHIVE_WORKER_ENABLED` | 否 | `false` | 是否启用归档、清理和恢复 Worker |
 | `HAOZGPT_VECTOR_DIMENSION` | 否 | `1024` | 首次迁移前确定的向量维度 |
 | `HAOZGPT_WEB_PORT` | 否 | `8080` | 管理前端端口 |
 | `HAOZGPT_BACKEND_PORT` | 否 | `8081` | 本机后端诊断端口 |
 | `HAOZGPT_COOKIE_SECURE` | 否 | `true` | 仅本地 HTTP 调试显式设为 `false` |
 
 `HAOZGPT_VECTOR_DIMENSION` 只允许在全新数据库首次迁移前设置。数据库已经迁移后如需改变维度，应使用新迁移并重建全部知识索引，不能只修改环境变量。
+
+`HAOZGPT_ARCHIVE_BUCKET` 与 `HAOZGPT_ARCHIVE_WORKER_ENABLED` 分别控制冷存储位置初始化和归档 Worker。Worker 默认关闭；先在“账号 → 归档恢复”完成策略预览和隔离数据演练，再由运维人员显式开启。启用的定时策略按 UTC Cron 调度，进入热数据清理或恢复阶段后不可取消。
 
 ## 平台使用
 
@@ -210,6 +234,12 @@ docker compose ps
 
 工作流 Agent 使用可视化画布编排节点、连接和运行逻辑，适合条件判断、工具调用和多步骤处理。
 
+### 智能体编排与工具
+
+对话 Agent 可以绑定多个知识库，配置召回权重、优先级、过滤条件、意图路由和知识未命中策略。工具管理支持内置、HTTP 和业务 API 三类工具；凭证只通过服务端加密字段保存，普通请求头不能携带 Authorization、API Key、Token、Cookie 等敏感信息。
+
+高风险工具可以按每次调用要求人工确认。运行详情和工具审计记录调用状态、耗时及脱敏输入输出，不保存明文凭证。
+
 ### 知识库
 
 知识库导入采用四步流程：
@@ -222,10 +252,27 @@ docker compose ps
 ### 正式发布
 
 1. 点击“保存并发布”，或进入“发布管理”发布不可变版本。
-2. 回到“门户”，选择已发布 Agent 并点击“新建对话”。
-3. 按需在发布管理页面创建开放 API Token。
+2. 在“工作台 → 渠道”创建 Web、H5、嵌入、开放 API 或官方消息渠道，并配置访问策略、发布版本和知识库范围。
+3. 在“账号 → 开放平台”创建平台级 API Key，配置 Scope、资源范围、IP 白名单、额度和有效期。
+4. 回到“门户”创建正式会话，或使用公开页面、嵌入组件和开放 API 验证外部访问。
 
-草稿调试不会影响线上版本。门户中的旧会话固定使用创建时的发布版本，新草稿只有显式发布后才会被新会话使用。公开聊天使用 `/chat/{agentId}`，开放 API 使用发布管理页面生成的 Token 调用。
+草稿调试不会影响线上版本。门户中的旧会话固定使用创建时的发布版本，新草稿只有显式发布后才会被新会话使用。公开聊天使用 `/chat/{agentId}`，开放 API 使用“账号 → 开放平台”创建的平台级 API Key 调用。
+
+公开渠道支持 `/c/{channelKey}`，嵌入组件使用 `/embed/{channelKey}`。开放 API 统一使用 `/api/open/v1` 和平台级 Bearer API Key，详细 Scope、幂等、SSE、Webhook 与示例见 [开放平台接入](docs/open-api.md)。
+
+企业微信、钉钉、微信公众号、小程序以及 MinerU、ASR、TTS 需要使用方提供合法账号、回调域名和凭证；仓库内模拟契约测试不代表已完成真实平台联调。
+
+### 运营与人工客服
+
+“运营”入口提供问答统计、反馈处理、评测样本集、评测运行、质量任务和人工客服工作台。评测支持规则、LLM 和人工评分；低质量回答可以转换为样本或质量任务，并通过复测记录处理结果。
+
+会话进入人工服务后，客服可以接管、发送人工回复、记录备注、释放或结束服务。等待和人工状态下不会继续创建机器人运行。
+
+### 运维与数据治理
+
+“账号”中的运行任务、外部服务、存储治理和归档恢复用于平台运维。管理员可以查看 Agent、知识处理、Webhook、评测和治理任务，幂等取消仍处于可取消阶段的任务。
+
+存储一致性扫描只诊断缺失和孤儿对象，不自动删除；孤儿清理必须经过申请、审批和保留期。归档只有在冷存储对象及清单校验成功后才清理热数据，恢复支持整批或选择资源并拒绝覆盖内容冲突的主键。
 
 ## 生产部署建议
 
@@ -247,6 +294,7 @@ flowchart LR
 - **密钥管理**：生产密钥放入 `.env`、部署平台 Secret 或专用密钥管理系统，不写入仓库、镜像和日志。
 - **接口文档**：生产 Compose 默认关闭 Swagger UI、OpenAPI 和 Knife4j；需要开启时只允许受信任运维网络访问。
 - **数据备份**：同时备份 PostgreSQL 业务数据和 MinIO 原始文档。只备份数据库无法完整恢复知识库。
+- **归档恢复**：同时备份归档 Bucket；只有冷存储对象和清单校验成功后才允许清理热数据。已验证清单的失败批次可修复性恢复，选择恢复会优先补齐父记录，遇到主键内容冲突时停止且不覆盖现有数据。
 - **向量维度**：首次迁移前固定 `HAOZGPT_VECTOR_DIMENSION`。变更维度需要新增迁移并重建全部知识索引。
 - **升级回滚**：升级前先备份并确认 Flyway 迁移兼容性；不要在数据库已前进迁移后直接回滚旧应用镜像。
 - **运行监控**：配置 `/healthz`、`/actuator/health/liveness` 和 `/actuator/health/readiness` 监控，并限制容器 CPU、内存和日志磁盘占用。
@@ -280,20 +328,29 @@ cd haozgpt-server
 ./scripts/verify-all.sh
 ```
 
-只运行前端模拟服务闭环：
+该脚本覆盖工程结构、部署配置、敏感信息扫描、后端测试与 Checkstyle、Flyway 全新库和分段升级、前端测试、类型检查、生产构建、Playwright 模拟闭环及 Compose 全栈验证。
+
+只运行 Playwright 模拟服务闭环：
 
 ```bash
-cd haozgpt-web
-npm run test:e2e -- platform-foundation.spec.ts
+./scripts/verify-e2e.sh
 ```
 
-需要本地 Compose 服务已经启动，并明确启用验收开关时运行真实服务闭环：
+只运行 Compose 健康检查、MinIO 重启持久化和真实全栈闭环：
 
 ```bash
-HAOZGPT_E2E_FULLSTACK=true \
-HAOZGPT_E2E_BASE_URL=http://localhost:8080 \
-npm run test:e2e -- platform-foundation.compose.spec.ts
+./scripts/verify-compose.sh
 ```
+
+## 版本迭代
+
+> 当前仍为开发快照，尚未创建正式发布 Tag。
+
+| 日期 | 版本/里程碑 | 主要变化 |
+|---|---|---|
+| 2026-08-25 | `0.1.0-SNAPSHOT` · 智能体运营与运维治理 | 完成 Agent 编排、渠道与开放平台、质量运营、人工客服、统一任务、外部服务、存储治理及归档恢复。 |
+| 2026-08-20 | 平台应用闭环 | 完成对话 Agent、知识库导入、引用追踪、运行交互和产品文档。 |
+| 2026-08-11 | 平台基础 | 初始化 Vue 3、Spring Boot、PostgreSQL/pgvector、MinIO 与自托管部署基础。 |
 
 ## 故障处理
 

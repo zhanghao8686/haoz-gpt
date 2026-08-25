@@ -13,6 +13,8 @@ import {
   type KnowledgeChunkStrategy,
   type KnowledgeImportBatch,
   type KnowledgeImportMode,
+  type KnowledgeParserFallbackPolicy,
+  type KnowledgeParserType,
 } from './knowledgeImportContext'
 
 interface ModelOption {
@@ -26,6 +28,14 @@ interface ProviderSummary {
   models: ModelOption[]
 }
 
+interface MineruConfiguration {
+  id: number
+  name: string
+  serviceType: 'MINERU'
+  status: 'ENABLED' | 'DISABLED'
+  testStatus: 'UNTESTED' | 'SUCCEEDED' | 'FAILED'
+}
+
 const providedImportContext = inject(knowledgeImportContextKey)
 if (!providedImportContext) {
   throw new Error('知识导入参数步骤缺少批次上下文')
@@ -34,6 +44,7 @@ const importContext = providedImportContext
 
 const router = useRouter()
 const chatModels = ref<ModelOption[]>([])
+const mineruConfigurations = ref<MineruConfiguration[]>([])
 const isLoadingModels = ref(false)
 const isSubmitting = ref(false)
 const actionError = ref('')
@@ -45,6 +56,9 @@ const form = reactive({
   overlapTokens: 50,
   delimiterText: '',
   qaModelConfigId: '' as number | '',
+  parserType: 'LOCAL' as KnowledgeParserType,
+  parserServiceConfigId: '' as number | '',
+  parserFallbackPolicy: 'FAIL' as KnowledgeParserFallbackPolicy,
 })
 
 const batch = computed(() => importContext.batch.value)
@@ -65,6 +79,9 @@ function initializeForm(value?: KnowledgeImportBatch): void {
   form.overlapTokens = value.overlapTokens
   form.delimiterText = value.delimiters.join('|')
   form.qaModelConfigId = value.qaModelConfigId ?? ''
+  form.parserType = value.parserType ?? 'LOCAL'
+  form.parserServiceConfigId = value.parserServiceConfigId ?? ''
+  form.parserFallbackPolicy = value.parserFallbackPolicy ?? 'FAIL'
 }
 
 /**
@@ -80,6 +97,21 @@ async function loadChatModels(): Promise<void> {
     actionError.value = apiErrorMessage(error, '无法加载问答提取模型')
   } finally {
     isLoadingModels.value = false
+  }
+}
+
+/**
+ * 查询已经启用并通过自检的 MinerU 配置。
+ */
+async function loadMineruConfigurations(): Promise<void> {
+  try {
+    const configurations = await apiRequest<MineruConfiguration[]>(
+      '/api/admin/v1/operations/external-services?serviceType=MINERU',
+    )
+    mineruConfigurations.value = configurations.filter(configuration =>
+      configuration.status === 'ENABLED' && configuration.testStatus === 'SUCCEEDED')
+  } catch (error) {
+    actionError.value = apiErrorMessage(error, '无法加载 MinerU 配置')
   }
 }
 
@@ -102,6 +134,9 @@ function validationError(): string {
   }
   if (form.processingMode === 'QA' && !form.qaModelConfigId) {
     return '问答与提取必须选择一个可用的对话模型'
+  }
+  if (form.parserType === 'MINERU' && !form.parserServiceConfigId) {
+    return '使用 MinerU 时必须选择一个已启用且通过自检的配置'
   }
   return ''
 }
@@ -135,6 +170,13 @@ async function saveAndPreview(): Promise<void> {
           qaModelConfigId: form.processingMode === 'QA'
             ? Number(form.qaModelConfigId)
             : null,
+          parserType: form.parserType,
+          parserServiceConfigId: form.parserType === 'MINERU'
+            ? Number(form.parserServiceConfigId)
+            : null,
+          parserFallbackPolicy: form.parserType === 'MINERU'
+            ? form.parserFallbackPolicy
+            : 'FAIL',
         }),
       },
     )
@@ -176,7 +218,10 @@ async function backToFiles(): Promise<void> {
 }
 
 watch(batch, initializeForm, { immediate: true })
-onMounted(loadChatModels)
+onMounted(() => {
+  void loadChatModels()
+  void loadMineruConfigurations()
+})
 </script>
 
 <template>
@@ -188,6 +233,65 @@ onMounted(loadChatModels)
       </div>
       <Settings2 :size="20" />
     </header>
+
+    <div class="import-step__section">
+      <h2>文档解析器</h2>
+      <p>预览和确认上传会固定使用同一解析器选择及非敏感配置快照。</p>
+      <div class="import-option-grid import-option-grid--two">
+        <label class="import-option">
+          <input
+            v-model="form.parserType"
+            type="radio"
+            value="LOCAL"
+            data-testid="parser-type-local"
+          />
+          <span>
+            <strong>本地解析</strong>
+            <small>使用平台内置文档解析能力。</small>
+          </span>
+        </label>
+        <label class="import-option">
+          <input
+            v-model="form.parserType"
+            type="radio"
+            value="MINERU"
+            data-testid="parser-type-mineru"
+          />
+          <span>
+            <strong>MinerU</strong>
+            <small>使用已启用且通过自检的外部解析配置。</small>
+          </span>
+        </label>
+      </div>
+      <div v-if="form.parserType === 'MINERU'" class="import-field-grid parser-fields">
+        <label class="import-field">
+          MinerU 配置
+          <select
+            v-model="form.parserServiceConfigId"
+            name="parserServiceConfigId"
+          >
+            <option value="">请选择 MinerU 配置</option>
+            <option
+              v-for="configuration in mineruConfigurations"
+              :key="configuration.id"
+              :value="configuration.id"
+            >
+              {{ configuration.name }}
+            </option>
+          </select>
+        </label>
+        <label class="import-field">
+          解析失败策略
+          <select
+            v-model="form.parserFallbackPolicy"
+            name="parserFallbackPolicy"
+          >
+            <option value="FAIL">终止当前文件处理</option>
+            <option value="LOCAL">失败时回退本地解析</option>
+          </select>
+        </label>
+      </div>
+    </div>
 
     <div class="import-step__section">
       <h2>处理方式</h2>
@@ -349,6 +453,10 @@ onMounted(loadChatModels)
 
 .import-field--full {
   grid-column: 1 / -1;
+}
+
+.parser-fields {
+  margin-top: 12px;
 }
 
 @media (max-width: 760px) {

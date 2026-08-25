@@ -1,13 +1,17 @@
 package com.haozgpt.module.agent.controller;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.haozgpt.module.agent.service.AgentDraftService;
+import com.haozgpt.module.agent.service.AgentDraftService.AgentDraftPage;
 import com.haozgpt.module.agent.service.AgentDraftService.AgentDraftView;
 import com.haozgpt.module.agent.service.AgentDraftService.WorkflowDraftView;
 import com.haozgpt.module.agent.service.ConversationAgentDraftService;
@@ -99,6 +103,93 @@ class AgentControllerTest {
                                 }
                                 """))
                 .andExpect(status().isBadRequest());
+    }
+
+    /**
+     * 验证 Agent 管理列表将筛选条件交给分页服务并返回稳定分页结构。
+     */
+    @Test
+    void listsPagedAgentsWithManagementFilters() throws Exception {
+        when(service.list(any(AgentDraftService.AgentDraftQuery.class)))
+                .thenReturn(new AgentDraftPage(
+                2,
+                20,
+                1,
+                1,
+                List.of(new AgentDraftView(
+                        3L,
+                        "CONVERSATION",
+                        "客服助手",
+                        "回答产品问题",
+                        "DRAFT",
+                        false,
+                        "MINIO",
+                        "haozgpt",
+                        "avatars/3.png",
+                        7L,
+                        "只根据可靠信息回答",
+                        2L,
+                        List.of(11L),
+                        null,
+                        null))));
+
+        mockMvc.perform(get("/api/admin/v1/agents")
+                        .param("page", "2")
+                        .param("size", "20")
+                        .param("keyword", "客服")
+                        .param("agentType", "CONVERSATION")
+                        .param("enabled", "false")
+                        .param("status", "DRAFT")
+                        .param("updatedFrom", "2026-08-01T00:00:00Z")
+                        .param("updatedTo", "2026-08-20T23:59:59Z"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.page").value(2))
+                .andExpect(jsonPath("$.size").value(20))
+                .andExpect(jsonPath("$.total").value(1))
+                .andExpect(jsonPath("$.items[0].enabled").value(false))
+                .andExpect(jsonPath("$.items[0].avatarObjectKey").value("avatars/3.png"));
+
+        verify(service).list(argThat((AgentDraftService.AgentDraftQuery query) ->
+                query.page() == 2
+                        && query.size() == 20
+                        && "客服".equals(query.keyword())
+                        && query.agentType() == com.haozgpt.module.agent.service.AgentType.CONVERSATION
+                        && Boolean.FALSE.equals(query.enabled())
+                        && "DRAFT".equals(query.status())
+                        && query.updatedFrom() != null
+                        && query.updatedTo() != null));
+    }
+
+    /**
+     * 验证管理接口可以单独启停 Agent。
+     */
+    @Test
+    void updatesAgentEnabledState() throws Exception {
+        when(service.updateEnabled(3L, false)).thenReturn(new AgentDraftView(
+                3L,
+                "CONVERSATION",
+                "客服助手",
+                null,
+                "DRAFT",
+                false,
+                null,
+                null,
+                null,
+                7L,
+                "回答问题",
+                1L,
+                List.of(),
+                null,
+                null));
+
+        mockMvc.perform(put("/api/admin/v1/agents/3/enabled")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"enabled\":false}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value(3))
+                .andExpect(jsonPath("$.enabled").value(false));
+
+        verify(service).updateEnabled(3L, false);
     }
 
     /**

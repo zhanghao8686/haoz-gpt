@@ -8,7 +8,8 @@ COPY db ./db
 
 WORKDIR /workspace/haozgpt-server
 RUN --mount=type=cache,target=/root/.m2 \
-    ./mvnw --batch-mode -pl haozgpt-boot -am -Dmaven.test.skip=true package
+    ./mvnw --batch-mode --settings .mvn/docker-settings.xml \
+    -pl haozgpt-boot -am -Dmaven.test.skip=true package
 
 FROM eclipse-temurin:21-jre-alpine
 

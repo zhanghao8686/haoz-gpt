@@ -3,6 +3,7 @@ package com.haozgpt.module.agent.controller;
 import com.haozgpt.module.agent.service.ToolSkillService;
 import com.haozgpt.module.agent.service.ToolSkillService.AgentCapabilityCommand;
 import com.haozgpt.module.agent.service.ToolSkillService.AgentCapabilityView;
+import com.haozgpt.module.agent.service.ToolSkillService.AgentToolBindingCommand;
 import com.haozgpt.module.agent.service.ToolSkillService.SkillView;
 import com.haozgpt.module.agent.service.ToolSkillService.SkillWriteCommand;
 import com.haozgpt.module.agent.service.ToolSkillService.ToolView;
@@ -167,9 +168,12 @@ public class ToolSkillController {
     public record ToolWriteRequest(
             @NotBlank @Size(max = 100) String name,
             @Size(max = 500) String description,
-            @NotBlank String method,
-            @NotBlank @Size(max = 2000) String urlTemplate,
-            @NotNull @Size(min = 1) List<@NotBlank String> allowedHosts,
+            String toolType,
+            @Size(max = 64) String builtinCode,
+            @Size(max = 100) String businessApiCode,
+            String method,
+            @Size(max = 2000) String urlTemplate,
+            List<@NotBlank String> allowedHosts,
             Map<String, String> requestHeaders,
             JsonNode parameterSchema,
             JsonNode requestBodyTemplate,
@@ -180,6 +184,9 @@ public class ToolSkillController {
             @Positive int maxOutputBytes,
             @Size(max = 100) String credentialHeader,
             @Size(max = 8192) String credential,
+            JsonNode config,
+            String riskLevel,
+            String defaultConfirmationPolicy,
             String status) {
 
         /**
@@ -191,6 +198,9 @@ public class ToolSkillController {
             return new ToolWriteCommand(
                     name,
                     description,
+                    toolType,
+                    builtinCode,
+                    businessApiCode,
                     method,
                     urlTemplate,
                     allowedHosts,
@@ -204,6 +214,9 @@ public class ToolSkillController {
                     maxOutputBytes,
                     credentialHeader,
                     credential,
+                    config,
+                    riskLevel,
+                    defaultConfirmationPolicy,
                     status);
         }
     }
@@ -223,7 +236,8 @@ public class ToolSkillController {
 
     @Schema(name = "AgentCapabilityRequest")
     public record AgentCapabilityRequest(
-            @NotNull List<@Positive Long> toolIds,
+            List<@Positive Long> toolIds,
+            List<@NotNull AgentToolBindingRequest> tools,
             @NotNull List<@Positive Long> skillIds) {
 
         /**
@@ -232,7 +246,31 @@ public class ToolSkillController {
          * @return 能力绑定命令
          */
         public AgentCapabilityCommand toCommand() {
-            return new AgentCapabilityCommand(toolIds, skillIds);
+            return new AgentCapabilityCommand(
+                    toolIds,
+                    tools == null
+                            ? List.of()
+                            : tools.stream().map(AgentToolBindingRequest::toCommand).toList(),
+                    skillIds);
+        }
+    }
+
+    @Schema(name = "AgentToolBindingRequest")
+    public record AgentToolBindingRequest(
+            @Positive long toolId,
+            String confirmationPolicy,
+            int toolOrder) {
+
+        /**
+         * 转换为 Agent 工具绑定命令。
+         *
+         * @return 工具绑定命令
+         */
+        public AgentToolBindingCommand toCommand() {
+            return new AgentToolBindingCommand(
+                    toolId,
+                    confirmationPolicy,
+                    toolOrder);
         }
     }
 }

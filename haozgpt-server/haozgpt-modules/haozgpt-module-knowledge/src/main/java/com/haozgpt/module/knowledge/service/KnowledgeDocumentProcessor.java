@@ -1,7 +1,10 @@
 package com.haozgpt.module.knowledge.service;
 
+import com.haozgpt.module.knowledge.document.DocumentParserAdapter.DocumentSource;
+import com.haozgpt.module.knowledge.document.DocumentParserRouter;
+import com.haozgpt.module.knowledge.document.DocumentParserRouter.DocumentParseResult;
+import com.haozgpt.module.knowledge.document.DocumentParserRouter.ParserSelection;
 import com.haozgpt.module.knowledge.document.DocumentParsingException;
-import com.haozgpt.module.knowledge.document.DocumentTextExtractor;
 import com.haozgpt.module.knowledge.document.ParsedDocument;
 import com.haozgpt.module.knowledge.document.StructuredDocumentChunker;
 import com.haozgpt.module.knowledge.repository.KnowledgeJobRepository.KnowledgeJob;
@@ -9,42 +12,45 @@ import com.haozgpt.module.knowledge.repository.KnowledgeRepository;
 import com.haozgpt.module.knowledge.repository.KnowledgeRepository.DocumentRecord;
 import com.haozgpt.storage.core.exception.ObjectStorageException;
 import com.haozgpt.storage.core.port.ObjectStorage;
-import java.io.IOException;
-import java.io.InputStream;
 import java.util.List;
 import java.util.concurrent.CancellationException;
 import java.util.function.BooleanSupplier;
 import org.springframework.stereotype.Service;
+import tools.jackson.databind.ObjectMapper;
 
 @Service
 public class KnowledgeDocumentProcessor {
 
     private final KnowledgeRepository repository;
     private final ObjectStorage objectStorage;
-    private final DocumentTextExtractor textExtractor;
+    private final DocumentParserRouter parserRouter;
     private final StructuredDocumentChunker chunker;
     private final KnowledgeIndexService indexService;
+    private final ObjectMapper objectMapper;
 
     /**
      * 创建文档处理器。
      *
      * @param repository 知识库仓储
      * @param objectStorage 对象存储端口
-     * @param textExtractor 文档文本抽取器
+     * @param parserRouter 文档解析路由器
      * @param chunker 结构化分片器
      * @param indexService 知识索引服务
+     * @param objectMapper JSON 编解码器
      */
     public KnowledgeDocumentProcessor(
             KnowledgeRepository repository,
             ObjectStorage objectStorage,
-            DocumentTextExtractor textExtractor,
+            DocumentParserRouter parserRouter,
             StructuredDocumentChunker chunker,
-            KnowledgeIndexService indexService) {
+            KnowledgeIndexService indexService,
+            ObjectMapper objectMapper) {
         this.repository = repository;
         this.objectStorage = objectStorage;
-        this.textExtractor = textExtractor;
+        this.parserRouter = parserRouter;
         this.chunker = chunker;
         this.indexService = indexService;
+        this.objectMapper = objectMapper;
     }
 
     /**
@@ -75,13 +81,23 @@ public class KnowledgeDocumentProcessor {
         String stage = "PARSING";
         try {
             repository.updateDocumentStatus(job, document.id(), "PARSING");
-            ParsedDocument parsedDocument;
-            try (InputStream inputStream =
-                    objectStorage.open(document.bucket(), document.objectKey())) {
-                parsedDocument = textExtractor.extract(
-                        document.fileName(),
-                        document.contentType(),
-                        inputStream);
+            DocumentParseResult parseResult = parserRouter.parse(
+                    new DocumentSource(
+                            document.fileName(),
+                            document.contentType(),
+                            document.contentSize(),
+                            () -> objectStorage.open(
+                                    document.bucket(),
+                                    document.objectKey())),
+                    ParserSelection.fromSnapshot(
+                            objectMapper,
+                            document.parserType(),
+                            document.parserServiceConfigId(),
+                            document.parserFallbackPolicy(),
+                            document.parserConfigSnapshot()));
+            ParsedDocument parsedDocument = parseResult.document();
+            if (parseResult.fallbackApplied()) {
+                repository.markParserFallbackApplied(job, document.id());
             }
             stage = "CHUNKING";
             if (!leaseOwned.getAsBoolean()) {
@@ -120,7 +136,7 @@ public class KnowledgeDocumentProcessor {
             return;
         } catch (DocumentParsingException exception) {
             fail(job, "PARSING", exception.getMessage(), leaseOwned);
-        } catch (ObjectStorageException | IOException exception) {
+        } catch (ObjectStorageException exception) {
             fail(job, "PARSING", "原文件暂时无法读取", leaseOwned);
         } catch (RuntimeException exception) {
             fail(job, stage, "文档处理失败", leaseOwned);

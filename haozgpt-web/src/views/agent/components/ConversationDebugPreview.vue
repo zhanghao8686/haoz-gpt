@@ -1,9 +1,12 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import {
+  Check,
   LoaderCircle,
   PanelRightOpen,
   RefreshCw,
+  ShieldAlert,
+  X,
 } from '@lucide/vue'
 import { useRoute, useRouter } from 'vue-router'
 import { apiErrorMessage, apiRequest } from '../../../api'
@@ -56,6 +59,8 @@ const messages = ref<ChatMessage[]>([])
 const draftMessage = ref('')
 const isLoading = ref(true)
 const isResetting = ref(false)
+const confirmationSubmitting = ref(false)
+const confirmationError = ref('')
 const pageError = ref('')
 const runPanelOpen = ref(false)
 const runDetailOpen = ref(false)
@@ -266,6 +271,36 @@ async function sendSuggestedQuestion(question: string): Promise<void> {
 }
 
 /**
+ * 提交一次性工具确认决定。
+ *
+ * @param decision 同意或拒绝
+ */
+async function resolveToolConfirmation(decision: 'APPROVE' | 'REJECT'): Promise<void> {
+  const confirmation = runner.run.pendingToolConfirmation
+  if (!confirmation || confirmationSubmitting.value) {
+    return
+  }
+  confirmationSubmitting.value = true
+  confirmationError.value = ''
+  try {
+    await apiRequest(
+      `/api/public/v1/tool-calls/${confirmation.toolCallId}/confirmation`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          confirmationToken: confirmation.confirmationToken,
+          decision,
+        }),
+      },
+    )
+  } catch (error) {
+    confirmationError.value = apiErrorMessage(error, '提交工具确认失败')
+  } finally {
+    confirmationSubmitting.value = false
+  }
+}
+
+/**
  * 打开回答引用的文件分片弹窗。
  *
  * @param citation 引用
@@ -376,6 +411,47 @@ onBeforeUnmount(() => {
           @open-run-detail="openMessageRunDetail"
           @select-citation="openCitationSource"
         />
+        <section
+          v-if="runner.run.pendingToolConfirmation"
+          class="tool-confirmation"
+          data-testid="tool-confirmation"
+          aria-live="assertive"
+        >
+          <span><ShieldAlert :size="17" /></span>
+          <div>
+            <strong>{{ runner.run.pendingToolConfirmation.toolName }}</strong>
+            <p>{{ runner.run.pendingToolConfirmation.summary }}</p>
+            <small>
+              风险等级：{{ runner.run.pendingToolConfirmation.riskLevel }}
+              <template v-if="runner.run.pendingToolConfirmation.expiresAt">
+                · 确认将在 {{ runner.run.pendingToolConfirmation.expiresAt }} 失效
+              </template>
+            </small>
+            <em v-if="confirmationError" role="alert">{{ confirmationError }}</em>
+          </div>
+          <div class="tool-confirmation__actions">
+            <button
+              type="button"
+              data-testid="reject-tool-call"
+              :disabled="confirmationSubmitting"
+              @click="resolveToolConfirmation('REJECT')"
+            >
+              <X :size="14" />
+              拒绝
+            </button>
+            <button
+              type="button"
+              data-testid="approve-tool-call"
+              class="primary"
+              :disabled="confirmationSubmitting"
+              @click="resolveToolConfirmation('APPROVE')"
+            >
+              <LoaderCircle v-if="confirmationSubmitting" class="spin" :size="14" />
+              <Check v-else :size="14" />
+              同意
+            </button>
+          </div>
+        </section>
         <div
           v-if="!messages.length && suggestedQuestions.length"
           class="conversation-debug__suggestions"
@@ -498,6 +574,81 @@ onBeforeUnmount(() => {
   padding: 0 16px 9px;
 }
 
+.tool-confirmation {
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  margin: 0 16px 9px;
+  padding: 11px 12px;
+  color: #6f3f13;
+  background: #fff8eb;
+  border: 1px solid #ead6ae;
+  border-radius: 6px;
+}
+
+.tool-confirmation > span {
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  background: #fff0cf;
+  border-radius: 5px;
+}
+
+.tool-confirmation strong,
+.tool-confirmation p,
+.tool-confirmation small,
+.tool-confirmation em {
+  display: block;
+}
+
+.tool-confirmation strong {
+  font-size: 10px;
+}
+
+.tool-confirmation p {
+  margin: 3px 0 0;
+  color: #735126;
+  font-size: 9px;
+}
+
+.tool-confirmation small,
+.tool-confirmation em {
+  margin-top: 3px;
+  font-size: 8px;
+  font-style: normal;
+}
+
+.tool-confirmation em {
+  color: #963b35;
+}
+
+.tool-confirmation__actions {
+  display: flex;
+  gap: 6px;
+}
+
+.tool-confirmation__actions button {
+  min-height: 30px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 9px;
+  color: #6a4b24;
+  background: #ffffff;
+  border: 1px solid #dfc89e;
+  border-radius: 5px;
+  font-size: 9px;
+  font-weight: 700;
+}
+
+.tool-confirmation__actions button.primary {
+  color: #ffffff;
+  background: #9a641f;
+  border-color: #9a641f;
+}
+
 .conversation-debug__suggestions button {
   min-height: 30px;
   padding: 0 10px;
@@ -540,6 +691,17 @@ onBeforeUnmount(() => {
 
   .conversation-debug__conversation {
     height: 100%;
+  }
+}
+
+@media (max-width: 640px) {
+  .tool-confirmation {
+    grid-template-columns: 30px minmax(0, 1fr);
+  }
+
+  .tool-confirmation__actions {
+    grid-column: 1 / -1;
+    justify-content: flex-end;
   }
 }
 </style>

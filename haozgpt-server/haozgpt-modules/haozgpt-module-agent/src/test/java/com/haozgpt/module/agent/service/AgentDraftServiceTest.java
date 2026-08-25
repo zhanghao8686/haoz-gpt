@@ -11,13 +11,18 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.haozgpt.module.agent.repository.AgentRepository;
+import com.haozgpt.module.agent.repository.AgentRepository.AgentPageRecord;
+import com.haozgpt.module.agent.repository.AgentRepository.AgentPageQuery;
 import com.haozgpt.module.agent.repository.AgentRepository.AgentRecord;
+import com.haozgpt.module.agent.repository.AgentRepository.WorkflowRecord;
 import com.haozgpt.module.agent.repository.ConversationAgentRepository;
 import com.haozgpt.module.agent.repository.ToolSkillRepository;
+import com.haozgpt.module.agent.service.AgentExecutionSnapshot.ToolBindingConfiguration;
 import com.haozgpt.module.agent.service.AgentDraftService.AgentDraftCommand;
 import com.haozgpt.module.agent.service.AgentDraftService.WorkflowDraftView;
 import com.haozgpt.module.agent.workflow.WorkflowValidator;
 import com.haozgpt.module.knowledge.api.KnowledgeBaseAvailabilityApi;
+import com.haozgpt.module.knowledge.api.KnowledgeBaseAvailabilityApi.KnowledgeBaseSummary;
 import com.haozgpt.module.system.api.ModelRuntimeConfiguration;
 import com.haozgpt.module.system.api.ModelRuntimeConfigurationService;
 import com.haozgpt.web.error.HaozGptProblemException;
@@ -34,6 +39,7 @@ import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 class AgentDraftServiceTest {
 
@@ -67,6 +73,11 @@ class AgentDraftServiceTest {
     @BeforeEach
     void setUp() {
         MockitoAnnotations.openMocks(this);
+        when(toolSkillService.resolveBoundSkillCapabilities(anyLong()))
+                .thenReturn(new ToolSkillService.SkillRuntimeCapabilities(
+                        "",
+                        Set.of(),
+                        Set.of()));
         service = new AgentDraftService(
                 repository,
                 toolSkillRepository,
@@ -101,6 +112,109 @@ class AgentDraftServiceTest {
         assertThat(created.name()).isEqualTo("客服助手");
         assertThat(created.draftVersion()).isZero();
         assertThat(created.workflow()).isNull();
+    }
+
+    /**
+     * 验证管理分页使用稳定筛选并保留内部无分页列表。
+     */
+    @Test
+    void listsPagedAgentsWithStableQuery() {
+        OffsetDateTime updatedFrom = OffsetDateTime.parse("2026-08-01T00:00:00Z");
+        OffsetDateTime updatedTo = OffsetDateTime.parse("2026-08-20T23:59:59Z");
+        AgentRecord record = new AgentRecord(
+                3L,
+                "客服助手",
+                "回答产品问题",
+                "DRAFT",
+                "CONVERSATION",
+                false,
+                null,
+                null,
+                null,
+                7L,
+                "回答问题",
+                0L,
+                updatedTo);
+        when(repository.findAgentPage(any())).thenReturn(new AgentPageRecord(
+                List.of(record),
+                21L));
+        when(repository.findKnowledgeBaseIds(3L)).thenReturn(Set.of());
+        when(repository.findLatestWorkflow(3L)).thenReturn(Optional.empty());
+        when(conversationAgentRepository.findDraft(3L)).thenReturn(Optional.empty());
+
+        var page = service.list(new AgentDraftService.AgentDraftQuery(
+                2,
+                20,
+                " 客服 ",
+                AgentType.CONVERSATION,
+                false,
+                "DRAFT",
+                updatedFrom,
+                updatedTo));
+
+        assertThat(page.page()).isEqualTo(2);
+        assertThat(page.total()).isEqualTo(21);
+        assertThat(page.totalPages()).isEqualTo(2);
+        assertThat(page.items()).singleElement()
+                .extracting(AgentDraftService.AgentDraftView::enabled)
+                .isEqualTo(false);
+        verify(repository).findAgentPage(new AgentPageQuery(
+                "客服",
+                "CONVERSATION",
+                false,
+                "DRAFT",
+                updatedFrom,
+                updatedTo,
+                20,
+                20));
+    }
+
+    /**
+     * 验证 Agent 启停只修改运行开关并返回最新视图。
+     */
+    @Test
+    void updatesAgentEnabledState() {
+        AgentRecord enabled = new AgentRecord(
+                3L,
+                "客服助手",
+                null,
+                "DRAFT",
+                "CONVERSATION",
+                true,
+                null,
+                null,
+                null,
+                7L,
+                "回答问题",
+                1L,
+                OffsetDateTime.parse("2026-08-20T08:00:00Z"));
+        AgentRecord disabled = new AgentRecord(
+                3L,
+                "客服助手",
+                null,
+                "DRAFT",
+                "CONVERSATION",
+                false,
+                null,
+                null,
+                null,
+                7L,
+                "回答问题",
+                1L,
+                OffsetDateTime.parse("2026-08-20T08:05:00Z"));
+        when(repository.findAgent(3L)).thenReturn(
+                Optional.of(enabled),
+                Optional.of(disabled));
+        when(repository.updateEnabled(3L, false)).thenReturn(true);
+        when(repository.findKnowledgeBaseIds(3L)).thenReturn(Set.of());
+        when(repository.findLatestWorkflow(3L)).thenReturn(Optional.empty());
+        when(conversationAgentRepository.findDraft(3L)).thenReturn(Optional.empty());
+
+        var result = service.updateEnabled(3L, false);
+
+        assertThat(result.enabled()).isFalse();
+        verify(repository).lockAgent(3L);
+        verify(repository).updateEnabled(3L, false);
     }
 
     /**
@@ -153,6 +267,51 @@ class AgentDraftServiceTest {
 
         verify(conversationAgentDraftService).prepareDraftRun(3L);
         verify(repository, never()).findLatestWorkflow(3L);
+    }
+
+    /**
+     * 验证工作流草稿快照固化工具风险和有效确认策略。
+     */
+    @Test
+    void snapshotsWorkflowToolBindings() {
+        ToolBindingConfiguration binding = new ToolBindingConfiguration(
+                21L,
+                "订单查询",
+                "BUSINESS_API",
+                "HIGH",
+                "EACH_CALL",
+                0);
+        when(repository.findAgent(3L)).thenReturn(Optional.of(agent(3L, 2L)));
+        when(repository.findLatestWorkflow(3L)).thenReturn(Optional.of(new WorkflowRecord(
+                2L,
+                1,
+                """
+                {
+                  "schemaVersion":1,
+                  "nodes":[
+                    {"id":"start","type":"START","config":{}},
+                    {"id":"tool","type":"HTTP_TOOL","config":{"toolId":21}},
+                    {"id":"end","type":"END","config":{}}
+                  ],
+                  "edges":[
+                    {"id":"e1","sourceNodeId":"start","targetNodeId":"tool"},
+                    {"id":"e2","sourceNodeId":"tool","targetNodeId":"end"}
+                  ]
+                }
+                """)));
+        when(repository.findKnowledgeBaseIds(3L)).thenReturn(Set.of());
+        when(toolSkillRepository.findBoundEnabledToolIds(3L, Set.of(21L)))
+                .thenReturn(Set.of(21L));
+        when(toolSkillRepository.findAgentToolIds(3L)).thenReturn(Set.of(21L));
+        when(toolSkillService.resolveExecutionToolBindings(3L, Set.of()))
+                .thenReturn(List.of(binding));
+        when(modelConfigurationService.resolve(7L)).thenReturn(model(7L, "CHAT"));
+
+        AgentExecutionSnapshot snapshot = service.prepareWorkflowDraftRun(3L);
+
+        assertThat(snapshot.toolIds()).containsExactly(21L);
+        assertThat(snapshot.toolBindings()).containsExactly(binding);
+        verify(toolSkillService).resolveExecutionToolBindings(3L, Set.of());
     }
 
     /**
@@ -294,6 +453,98 @@ class AgentDraftServiceTest {
                 .hasMessageContaining("模型 10 只能引用可用的重排模型");
 
         verify(repository, never()).reserveNextWorkflowVersion(anyLong());
+    }
+
+    /**
+     * 验证同一知识节点绑定不同 Embedding 模型的知识库时保存即被拒绝。
+     */
+    @Test
+    void rejectsWorkflowKnowledgeBasesWithDifferentEmbeddingModels() {
+        when(repository.findAgent(3L)).thenReturn(Optional.of(agent(3L, 1L)));
+        when(repository.findKnowledgeBaseIds(3L)).thenReturn(Set.of(11L, 12L));
+        when(knowledgeBaseAvailabilityApi.findAvailableKnowledgeBaseIds(Set.of(11L, 12L)))
+                .thenReturn(Set.of(11L, 12L));
+        when(knowledgeBaseAvailabilityApi.findAvailableKnowledgeBases(Set.of(11L, 12L)))
+                .thenReturn(List.of(
+                        new KnowledgeBaseSummary(11L, 8L),
+                        new KnowledgeBaseSummary(12L, 9L)));
+        when(modelConfigurationService.resolve(7L)).thenReturn(model(7L, "CHAT"));
+        JsonNode workflow = objectMapper.readTree(
+                validWorkflow().replace(
+                        "\"knowledgeBaseIds\":[11]",
+                        "\"knowledgeBaseIds\":[11,12]"));
+
+        assertThatThrownBy(() -> service.saveWorkflow(3L, workflow))
+                .isInstanceOf(HaozGptProblemException.class)
+                .hasMessageContaining("相同 Embedding 模型");
+
+        verify(repository, never()).reserveNextWorkflowVersion(anyLong());
+    }
+
+    /**
+     * 验证技能知识库会与工作流节点知识库共同执行 Embedding 一致性校验。
+     */
+    @Test
+    void rejectsSkillKnowledgeBaseWithDifferentEmbeddingModel() {
+        when(repository.findAgent(3L)).thenReturn(Optional.of(agent(3L, 1L)));
+        when(repository.findKnowledgeBaseIds(3L)).thenReturn(Set.of(11L));
+        when(toolSkillService.resolveBoundSkillCapabilities(3L))
+                .thenReturn(new ToolSkillService.SkillRuntimeCapabilities(
+                        "",
+                        Set.of(12L),
+                        Set.of()));
+        when(knowledgeBaseAvailabilityApi.findAvailableKnowledgeBaseIds(Set.of(11L, 12L)))
+                .thenReturn(Set.of(11L, 12L));
+        when(knowledgeBaseAvailabilityApi.findAvailableKnowledgeBases(Set.of(11L, 12L)))
+                .thenReturn(List.of(
+                        new KnowledgeBaseSummary(11L, 8L),
+                        new KnowledgeBaseSummary(12L, 9L)));
+        when(modelConfigurationService.resolve(7L)).thenReturn(model(7L, "CHAT"));
+
+        assertThatThrownBy(() -> service.saveWorkflow(
+                        3L,
+                        objectMapper.readTree(validWorkflow())))
+                .isInstanceOf(HaozGptProblemException.class)
+                .hasMessageContaining("相同 Embedding 模型");
+
+        verify(repository, never()).reserveNextWorkflowVersion(anyLong());
+    }
+
+    /**
+     * 验证停用的知识库绑定不参与工作流 Embedding 一致性判断。
+     */
+    @Test
+    void ignoresDisabledWorkflowBindingForEmbeddingCompatibility() {
+        when(repository.findAgent(3L)).thenReturn(Optional.of(agent(3L, 1L)));
+        when(repository.findKnowledgeBaseIds(3L)).thenReturn(Set.of(11L, 12L));
+        when(knowledgeBaseAvailabilityApi.findAvailableKnowledgeBaseIds(Set.of(11L)))
+                .thenReturn(Set.of(11L));
+        when(repository.reserveNextWorkflowVersion(3L)).thenReturn(2L);
+        when(modelConfigurationService.resolve(7L)).thenReturn(model(7L, "CHAT"));
+        ObjectNode workflow = objectMapper.readTree(validWorkflow()).asObject();
+        for (JsonNode node : workflow.path("nodes")) {
+            if ("KNOWLEDGE".equals(node.path("type").asString())) {
+                node.asObject().set(
+                        "config",
+                        objectMapper.readTree(
+                                """
+                                {
+                                  "knowledgeBaseIds":[11,12],
+                                  "retrievalMode":"HYBRID",
+                                  "knowledgeBindings":[
+                                    {"knowledgeBaseId":11,"enabled":true},
+                                    {"knowledgeBaseId":12,"enabled":false}
+                                  ]
+                                }
+                                """));
+            }
+        }
+
+        WorkflowDraftView saved = service.saveWorkflow(3L, workflow);
+
+        assertThat(saved.version()).isEqualTo(2L);
+        verify(knowledgeBaseAvailabilityApi, never())
+                .findAvailableKnowledgeBases(Set.of(11L, 12L));
     }
 
     /**

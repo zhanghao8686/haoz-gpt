@@ -7,17 +7,17 @@ TEMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/haozgpt-e2e-verify.XXXXXX")"
 trap 'rm -rf "${TEMP_ROOT}"' EXIT
 
 tar \
-  --exclude='./node_modules' \
-  --exclude='./dist' \
-  --exclude='./output' \
-  -C "${PROJECT_ROOT}/haozgpt-web" \
-  -cf - . | tar -C "${TEMP_ROOT}" -xf -
+  --exclude='./haozgpt-web/node_modules' \
+  --exclude='./haozgpt-web/dist' \
+  --exclude='./haozgpt-web/output' \
+  -C "${PROJECT_ROOT}" \
+  -cf - haozgpt-web docs | tar -C "${TEMP_ROOT}" -xf -
 
 node "${PROJECT_ROOT}/scripts/normalize-npm-lock-registry.mjs" \
   "${PROJECT_ROOT}/haozgpt-web/package-lock.json" \
-  "${TEMP_ROOT}/package-lock.json"
+  "${TEMP_ROOT}/haozgpt-web/package-lock.json"
 
-cd "${TEMP_ROOT}"
+cd "${TEMP_ROOT}/haozgpt-web"
 npm ci --registry=https://registry.npmjs.org/
 if [[ "${CI:-}" == "true" ]]; then
   npx playwright install --with-deps chromium
